@@ -48,6 +48,7 @@ export default function UploadPage() {
     async function fetchAccounts() {
       if (!selectedCompany) {
         setBankAccounts([]);
+        setSelectedAccountId(null);
         return;
       }
       const { data } = await supabase
@@ -56,7 +57,13 @@ export default function UploadPage() {
         .eq("company_id", selectedCompany.id)
         .eq("is_active", true)
         .order("name");
-      setBankAccounts(data || []);
+      const accounts = data || [];
+      setBankAccounts(accounts);
+      if (accounts.length > 0) {
+        setSelectedAccountId((prev) => (prev && accounts.some((a) => a.id === prev) ? prev : accounts[0].id));
+      } else {
+        setSelectedAccountId(null);
+      }
     }
     fetchAccounts();
   }, [supabase, selectedCompany]);
@@ -76,8 +83,8 @@ export default function UploadPage() {
     setCsvContent("");
 
     const extension = file.name.split(".").pop()?.toLowerCase();
-    if (extension !== "ofx" && extension !== "csv" && extension !== "xlsx" && extension !== "xls") {
-      setError("Tipo de arquivo inválido. Use .ofx, .csv ou .xlsx");
+    if (extension !== "ofx" && extension !== "csv" && extension !== "xlsx" && extension !== "xls" && extension !== "txt") {
+      setError("Tipo de arquivo inválido. Use .ofx, .csv, .xlsx ou .txt");
       return;
     }
     if (file.size > MAX_FILE_SIZE) {
@@ -85,8 +92,8 @@ export default function UploadPage() {
       return;
     }
 
-    // Normaliza xlsx e xls para "xlsx"
-    const normalizedType = (extension === "xls" ? "xlsx" : extension) as "ofx" | "csv" | "xlsx";
+    // Normaliza xlsx, xls e txt
+    const normalizedType = (extension === "xls" ? "xlsx" : extension === "txt" ? "csv" : extension) as "ofx" | "csv" | "xlsx";
     setFileName(file.name);
     setFileType(normalizedType);
     setLoading(true);
@@ -286,7 +293,7 @@ export default function UploadPage() {
           <div className="mb-4 text-sm text-green-600 bg-green-50 border border-green-200 rounded-lg px-4 py-3">{success}</div>
         )}
 
-        <input ref={fileInputRef} type="file" accept=".ofx,.csv,.xlsx,.xls" onChange={handleFileChange} className="hidden" />
+        <input ref={fileInputRef} type="file" accept=".ofx,.csv,.xlsx,.xls,.txt" onChange={handleFileChange} className="hidden" />
 
         {bankAccounts.length === 0 && !loading && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 mb-4">
@@ -308,7 +315,7 @@ export default function UploadPage() {
               <div className="flex flex-col items-center gap-2">
                 <span className="text-4xl">📁</span>
                 <span className="text-gray-600 font-medium">Clique para selecionar um arquivo</span>
-                <span className="text-sm text-gray-400">Formatos aceitos: .ofx, .csv ou .xlsx (máx. 5MB)</span>
+                <span className="text-sm text-gray-400">Formatos aceitos: .ofx, .csv, .xlsx ou .txt (máx. 5MB)</span>
               </div>
             </button>
           </div>
@@ -385,6 +392,23 @@ export default function UploadPage() {
 
         {transactions.length > 0 && !needsManualMapping && (
           <div className="space-y-4">
+            {bankAccounts.length === 1 && (
+              <div className="bg-white rounded-xl border border-gray-200 p-4 md:p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs text-gray-500 font-medium">Conta Bancária de Destino</p>
+                    <p className="text-base font-semibold text-gray-800 flex items-center gap-2 mt-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                      {bankAccounts[0].name}
+                    </p>
+                  </div>
+                  <span className="text-xs bg-gray-100 text-gray-600 px-2.5 py-1 rounded-full font-medium">
+                    Conta ativa vinculada
+                  </span>
+                </div>
+              </div>
+            )}
+
             {bankAccounts.length > 1 && (
               <div className="bg-white rounded-xl border border-gray-200 p-4 md:p-6">
                 <h3 className="text-sm font-medium text-gray-700 mb-3">

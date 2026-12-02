@@ -4,6 +4,8 @@ export type SystemModuleKey =
   | "receivables"
   | "invoices"
   | "cards"
+  | "inventory"
+  | "beauty"
   | "obras"
   | "legal_cases"
   | "reports"
@@ -66,6 +68,26 @@ export const SYSTEM_MODULES: SystemModuleDefinition[] = [
     icon: "💳",
     route: "/cards",
     category: "finance",
+  },
+  {
+    key: "inventory",
+    label: "Materiais & Estoque",
+    shortLabel: "Estoque",
+    description: "Gestão de insumos internos, produtos de revenda, CMP e ponto de pedido.",
+    icon: "📦",
+    route: "/inventory",
+    category: "specialized",
+    badge: "Estoque",
+  },
+  {
+    key: "beauty",
+    label: "Salão de Beleza & Estética",
+    shortLabel: "Salão & Agenda",
+    description: "Agendamento online, FullCalendar, profissionais parceiros e comissões.",
+    icon: "✂️",
+    route: "/beauty/agenda",
+    category: "specialized",
+    badge: "Beleza",
   },
   {
     key: "obras",

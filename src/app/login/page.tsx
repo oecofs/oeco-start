@@ -51,12 +51,19 @@ export default function LoginPage() {
 
     try {
       const origin = window.location.origin;
-      const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail.trim(), {
-        redirectTo: `${origin}/auth/reset-password`,
+      const safeNext = encodeURIComponent("/auth/reset-password?type=recovery");
+      const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail.trim().toLowerCase(), {
+        redirectTo: `${origin}/auth/callback?next=${safeNext}`,
       });
 
       if (error) {
-        setForgotError(error.message || "Erro ao enviar e-mail de recuperação.");
+        // Se for erro de rate limit, informa o usuário. Para outros erros genéricos, mantém seguro
+        if (error.message?.toLowerCase().includes("rate limit") || error.status === 429) {
+          setForgotError("Muitas solicitações seguidas. Aguarde alguns minutos antes de tentar novamente.");
+        } else {
+          // Proteção contra User Enumeration: confirma o envio genericamente
+          setForgotSuccess(true);
+        }
       } else {
         setForgotSuccess(true);
       }

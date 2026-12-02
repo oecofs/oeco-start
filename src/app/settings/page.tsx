@@ -84,8 +84,13 @@ export default function SettingsPage() {
     e.preventDefault();
     setPasswordMsg(null);
 
-    if (newPassword.length < 6) {
-      setPasswordMsg({ type: "error", text: "A nova senha deve ter no mínimo 6 caracteres." });
+    if (newPassword.length < 8) {
+      setPasswordMsg({ type: "error", text: "A nova senha deve ter no mínimo 8 caracteres." });
+      return;
+    }
+
+    if (!/[0-9]/.test(newPassword) || !/[A-Za-z]/.test(newPassword)) {
+      setPasswordMsg({ type: "error", text: "A nova senha deve conter ao menos uma letra e um número." });
       return;
     }
 
@@ -96,7 +101,10 @@ export default function SettingsPage() {
 
     setSavingPassword(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword,
+        data: { must_set_password: false },
+      });
       if (error) throw error;
 
       setPasswordMsg({ type: "success", text: "Sua senha foi alterada com sucesso!" });

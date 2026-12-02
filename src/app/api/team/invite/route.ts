@@ -97,13 +97,26 @@ export async function POST(request: Request) {
     }
 
     // 5. Se o usuário ainda não existe, tenta o convite
-    const requestOrigin = request.headers.get("origin") || request.headers.get("host");
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      (requestOrigin?.startsWith("http") ? requestOrigin : `https://${requestOrigin}`) ||
-      "https://app.oecofs.com";
+    const originHeader = request.headers.get("origin");
+    const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+    const forwardedHost = request.headers.get("x-forwarded-host") || request.headers.get("host");
 
-    const redirectTo = `${appUrl.replace(/\/$/, "")}/auth/reset-password`;
+    let appUrl = process.env.NEXT_PUBLIC_APP_URL;
+    if (!appUrl) {
+      if (originHeader) {
+        appUrl = originHeader;
+      } else if (forwardedHost) {
+        appUrl = `${forwardedProto}://${forwardedHost}`;
+      } else {
+        appUrl = "https://app.oecofs.com";
+      }
+    }
+    appUrl = appUrl.replace(/\/$/, "");
+
+    // O redirecionamento vai obrigatoriamente para o /auth/callback autenticar a sessão via PKCE
+    // e em seguida direciona para /auth/reset-password?type=invite para o usuário definir sua senha inicial
+    const safeNext = encodeURIComponent("/auth/reset-password?type=invite");
+    const redirectTo = `${appUrl}/auth/callback?next=${safeNext}`;
 
     let finalUserId: string | null = null;
     let inviteLink: string | null = null;
@@ -116,6 +129,7 @@ export async function POST(request: Request) {
         data: {
           role,
           company_id: companyId,
+          must_set_password: true,
         },
       });
 
@@ -138,6 +152,7 @@ export async function POST(request: Request) {
             data: {
               role,
               company_id: companyId,
+              must_set_password: true,
             },
           },
         });

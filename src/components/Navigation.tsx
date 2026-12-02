@@ -6,14 +6,36 @@ import { usePathname, useRouter } from "next/navigation";
 import { getWhiteLabelConfig } from "@/lib/whitelabel";
 import CompanySwitcher from "@/components/CompanySwitcher";
 import { useCompany } from "@/contexts/CompanyContext";
+import { createClient } from "@/lib/supabase/client";
 
 export default function Navigation({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const wl = getWhiteLabelConfig();
+  const supabase = createClient();
   const { selectedCompany, isModuleAccessible, isMaster, impersonatedUser, stopImpersonating } =
     useCompany();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [needsPasswordSet, setNeedsPasswordSet] = useState(false);
+
+  // Verifica se o usuário atual precisa cadastrar sua senha (ex: usuário recém convidado)
+  useEffect(() => {
+    async function checkPasswordStatus() {
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user?.user_metadata?.must_set_password) {
+          setNeedsPasswordSet(true);
+        } else {
+          setNeedsPasswordSet(false);
+        }
+      } catch (e) {
+        // Ignora silenciosamente
+      }
+    }
+    checkPasswordStatus();
+  }, [supabase, pathname]);
 
   const isObrasOnly = selectedCompany?.segment === "obras_only";
 
@@ -45,6 +67,16 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
       : []),
     ...(isModuleAccessible("cards")
       ? [{ href: "/cards", label: "Cartões", icon: "💳" }]
+      : []),
+    ...(isModuleAccessible("inventory")
+      ? [{ href: "/inventory", label: "Estoque", icon: "📦" }]
+      : []),
+    ...(isModuleAccessible("beauty")
+      ? [
+          { href: "/beauty/agenda", label: "Agenda Salão", icon: "✂️" },
+          { href: "/beauty/comandas", label: "Comandas", icon: "🧾" },
+          { href: "/beauty/calculadora", label: "Precificação", icon: "🧮" },
+        ]
       : []),
     ...(isModuleAccessible("obras")
       ? [{ href: "/obras", label: "Obras", icon: "🏗️" }]
@@ -86,6 +118,24 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
           >
             <span>✕</span> Sair da Visualização (Voltar para Master)
           </button>
+        </div>
+      )}
+
+      {/* BANNER DE AVISO: SENHA NÃO DEFINIDA (USUÁRIO CONVIDADO) */}
+      {needsPasswordSet && (
+        <div className="sticky top-0 z-50 bg-gradient-to-r from-amber-500 to-amber-600 text-white px-4 py-2.5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 font-medium">
+            <span className="text-base">🔑</span>
+            <span>
+              <strong>Atenção:</strong> Você ainda não criou sua senha de acesso. Defina-a para poder entrar novamente no futuro sem depender do link de convite.
+            </span>
+          </div>
+          <Link
+            href="/auth/reset-password?type=invite"
+            className="px-3.5 py-1.5 bg-white text-amber-900 hover:bg-amber-50 font-bold rounded-xl shadow-xs transition-all text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            Criar Minha Senha Agora →
+          </Link>
         </div>
       )}
       {/* TOP BAR NO MOBILE COM BOTÃO HAMBÚRGUER */}
