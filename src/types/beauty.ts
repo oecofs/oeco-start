@@ -1,3 +1,5 @@
+import type { InventoryItem } from "./inventory";
+
 export interface BeautyWorkingHoursDay {
   active: boolean;
   start: string; // "09:00"
@@ -107,6 +109,7 @@ export interface BeautyOrder {
   total_discount: number;
   total_amount: number;
   payment_method?: string | null;
+  installments?: number | null; // Migration 044
   receivable_id?: string | null;
   notes?: string | null;
   opened_at: string;
@@ -141,9 +144,111 @@ export interface BeautyOrderItem {
   settlement_id?: string | null;
   created_at: string;
 
+  // Migration 044: custo de insumos (gravado no fechamento) e "foto" do acerto
+  material_cost?: number | null;
+  settled_discount_share?: number | null;
+  settled_card_fee?: number | null;
+  settled_material_cost?: number | null;
+  settled_net_amount?: number | null;
+
   // Joins
   professional?: BeautyProfessional | null;
   service?: BeautyService | null;
+  materials?: BeautyOrderItemMaterial[];
+  order?: BeautyOrder | null;
+}
+
+// -------------------------------------------------------------
+// FICHA TÉCNICA & INSUMOS DA COMANDA (MIGRATION 044)
+// -------------------------------------------------------------
+
+export interface BeautyServiceMaterial {
+  id: string;
+  company_id: string;
+  service_id: string;
+  inventory_item_id: string;
+  quantity: number;
+  created_at: string;
+
+  // Joins
+  inventory_item?: InventoryItem | null;
+}
+
+export interface BeautyOrderItemMaterial {
+  id: string;
+  company_id: string;
+  order_item_id: string;
+  inventory_item_id?: string | null;
+  item_name: string;
+  unit: string;
+  quantity: number;
+  unit_cost: number;
+  total_cost: number;
+  inventory_transaction_id?: string | null;
+  created_at: string;
+}
+
+// -------------------------------------------------------------
+// ACERTO DE COMISSÕES — LEI 13.352 (MIGRATION 044)
+// -------------------------------------------------------------
+
+export type BeautyDiscountPolicy = "proportional" | "salon_absorbs";
+export type BeautySplitPolicy = "proportional" | "full";
+
+export interface BeautyCommissionSettings {
+  id?: string;
+  company_id: string;
+  debit_fee_pct: number;
+  credit_fee_pct: number;
+  credit_installment_fee_pct: number;
+  pix_fee_pct: number;
+  discount_policy: BeautyDiscountPolicy;
+  card_fee_policy: BeautySplitPolicy;
+  material_cost_policy: BeautySplitPolicy;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BeautyCommissionAdjustment {
+  description: string;
+  amount: number; // negativo = desconto, positivo = acréscimo
+}
+
+export type BeautyCommissionSettlementStatus = "closed" | "canceled";
+
+export interface BeautyCommissionSettlement {
+  id: string;
+  company_id: string;
+  professional_id: string;
+  period_start: string; // YYYY-MM-DD
+  period_end: string;   // YYYY-MM-DD
+  items_count: number;
+  total_services_amount: number;
+  total_gross: number;
+  total_discount_share: number;
+  total_card_fees: number;
+  total_material_costs: number;
+  total_adjustments: number;
+  total_net: number;
+  adjustments: BeautyCommissionAdjustment[];
+  policies: Partial<BeautyCommissionSettings>;
+  payable_id?: string | null;
+  status: BeautyCommissionSettlementStatus;
+  notes?: string | null;
+  created_by?: string | null;
+  canceled_at?: string | null;
+  created_at: string;
+  updated_at: string;
+
+  // Joins
+  professional?: Pick<BeautyProfessional, "id" | "name" | "pix_key" | "cpf_cnpj" | "color"> | null;
+  payable?: {
+    id: string;
+    status: string;
+    amount: number;
+    due_date: string;
+    paid_at?: string | null;
+  } | null;
 }
 
 // -------------------------------------------------------------

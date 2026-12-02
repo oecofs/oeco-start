@@ -5,10 +5,13 @@ import { createClient } from "@/lib/supabase/client";
 import {
   BeautyOrder,
   BeautyOrderItem,
+  BeautyOrderItemMaterial,
   BeautyProfessional,
   BeautyService,
 } from "@/types/beauty";
 import { InventoryItem } from "@/types/inventory";
+import { copyServiceMaterialsToOrderItem, consumeOrderMaterials } from "@/lib/beauty/materials";
+import { paymentLabel } from "@/lib/beauty/commission";
 
 interface ComandaDetailsModalProps {
   isOpen: boolean;
@@ -37,6 +40,12 @@ export default function ComandaDetailsModal({
   const [loadingItems, setLoadingItems] = useState(false);
   const [inventoryProducts, setInventoryProducts] = useState<InventoryItem[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
+
+  // Insumos (consumo interno) para a ficha de cada serviço lançado
+  const [consumptionItems, setConsumptionItems] = useState<InventoryItem[]>([]);
+  const [addingMaterialFor, setAddingMaterialFor] = useState<string | null>(null);
+  const [newMaterialId, setNewMaterialId] = useState("");
+  const [newMaterialQty, setNewMaterialQty] = useState("");
 
   // Aba de adição de item: 'service' ou 'product'
   const [itemTypeTab, setItemTypeTab] = useState<"service" | "product">("service");
@@ -72,19 +81,22 @@ export default function ComandaDetailsModal({
     if (currentOrder.payment_method) {
       setPaymentMethod(currentOrder.payment_method as PaymentMethodType);
     }
+    setCreditInstallments(Number(currentOrder.installments) || 1);
+    setAddingMaterialFor(null);
 
     async function loadData() {
       setLoadingItems(true);
       setLoadingProducts(true);
 
       try {
-        // Carrega itens da comanda
+        // Carrega itens da comanda (com os insumos de cada serviço)
         const { data: itemsData, error: itemsErr } = await supabase
           .from("beauty_order_items")
           .select(`
             *,
             professional:beauty_professionals(*),
-            service:beauty_services(*)
+            service:beauty_services(*),
+            materials:beauty_order_item_materials(*)
           `)
           .eq("order_id", currentOrder.id)
           .order("created_at", { ascending: true });
@@ -103,6 +115,18 @@ export default function ComandaDetailsModal({
 
         if (prodsErr) throw prodsErr;
         setInventoryProducts(prodsData || []);
+
+        // Carrega insumos de consumo interno (para ajustar a ficha de cada serviço)
+        const { data: consData, error: consErr } = await supabase
+          .from("inventory_items")
+          .select("*")
+          .eq("company_id", companyId)
+          .eq("is_active", true)
+          .in("purpose", ["internal_consumption", "hybrid"])
+          .order("name");
+
+        if (consErr) throw consErr;
+        setConsumptionItems(consData || []);
       } catch (err: any) {
         console.error("Erro ao carregar dados da comanda:", err);
         setFeedback({ type: "error", text: "Erro ao buscar dados: " + err.message });
@@ -210,6 +234,21 @@ export default function ComandaDetailsModal({
 
       if (insertErr) throw insertErr;
 
+      // Copia a ficha técnica do serviço (insumos) para o item lançado
+      let materialsWarning = "";
+      try {
+        newItem.materials = await copyServiceMaterialsToOrderItem(
+          supabase,
+          companyId,
+          newItem.id,
+          serv.id
+        );
+      } catch (matErr: any) {
+        console.error("Erro ao copiar ficha técnica:", matErr);
+        newItem.materials = [];
+        materialsWarning = " (atenção: não foi possível carregar os insumos da ficha técnica)";
+      }
+
       const updatedList = [...items, newItem];
       setItems(updatedList);
 
@@ -231,7 +270,10 @@ export default function ComandaDetailsModal({
 
       setSelectedServiceId("");
       setServicePrice("");
-      setFeedback({ type: "success", text: `Procedimento "${serv.name}" adicionado!` });
+      setFeedback({
+        type: materialsWarning ? "error" : "success",
+        text: `Procedimento "${serv.name}" adicionado!${materialsWarning}`,
+      });
       onOrderUpdated();
     } catch (err: any) {
       console.error(err);
@@ -366,6 +408,79 @@ export default function ComandaDetailsModal({
     }
   }
 
+  // 4b. Insumos do serviço (ficha técnica da comanda) — editáveis enquanto a comanda está aberta
+  function replaceItemMaterials(
+    orderItemId: string,
+    updater: (list: BeautyOrderItemMaterial[]) => BeautyOrderItemMaterial[]
+  ) {
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === orderItemId ? { ...it, materials: updater(it.materials || []) } : it
+      )
+    );
+  }
+
+  async function handleUpdateMaterialQty(orderItemId: string, mat: BeautyOrderItemMaterial, rawQty: string) {
+    if (!isEditable) return;
+    const qty = parseFloat(rawQty.replace(",", "."));
+    if (isNaN(qty) || qty < 0 || qty === Number(mat.quantity)) return;
+
+    const { error } = await supabase
+      .from("beauty_order_item_materials")
+      .update({ quantity: qty })
+      .eq("id", mat.id);
+
+    if (error) {
+      setFeedback({ type: "error", text: "Erro ao atualizar insumo: " + error.message });
+      return;
+    }
+    replaceItemMaterials(orderItemId, (list) =>
+      list.map((m) => (m.id === mat.id ? { ...m, quantity: qty } : m))
+    );
+  }
+
+  async function handleRemoveMaterial(orderItemId: string, matId: string) {
+    if (!isEditable) return;
+    const { error } = await supabase.from("beauty_order_item_materials").delete().eq("id", matId);
+    if (error) {
+      setFeedback({ type: "error", text: "Erro ao remover insumo: " + error.message });
+      return;
+    }
+    replaceItemMaterials(orderItemId, (list) => list.filter((m) => m.id !== matId));
+  }
+
+  async function handleAddMaterial(orderItemId: string) {
+    if (!isEditable) return;
+    const inv = consumptionItems.find((c) => c.id === newMaterialId);
+    const qty = parseFloat(newMaterialQty.replace(",", "."));
+    if (!inv || isNaN(qty) || qty <= 0) {
+      alert("Selecione o insumo e informe a quantidade gasta.");
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from("beauty_order_item_materials")
+      .insert({
+        company_id: companyId,
+        order_item_id: orderItemId,
+        inventory_item_id: inv.id,
+        item_name: inv.name,
+        unit: inv.unit || "un",
+        quantity: qty,
+      })
+      .select("*")
+      .single();
+
+    if (error) {
+      setFeedback({ type: "error", text: "Erro ao adicionar insumo: " + error.message });
+      return;
+    }
+    replaceItemMaterials(orderItemId, (list) => [...list, data as BeautyOrderItemMaterial]);
+    setAddingMaterialFor(null);
+    setNewMaterialId("");
+    setNewMaterialQty("");
+  }
+
   // 5. Checkout & Fechamento da Comanda
   async function handleCheckoutOrder() {
     if (!isEditable) return;
@@ -458,6 +573,18 @@ export default function ComandaDetailsModal({
         }
       }
 
+      // B2. Baixa dos insumos usados nos serviços + custo para o acerto de comissões
+      const { errors: materialErrors } = await consumeOrderMaterials(
+        supabase,
+        companyId,
+        items.filter((it) => it.item_type === "service"),
+        `Comanda #${numStr}`,
+        safeOrder.customer_name
+      );
+      if (materialErrors.length > 0) {
+        console.error("Erros na baixa de insumos:", materialErrors);
+      }
+
       // C. Atualiza status de agendamento vinculado para "completed"
       await supabase
         .from("beauty_appointments")
@@ -470,6 +597,7 @@ export default function ComandaDetailsModal({
         .update({
           status: "closed",
           payment_method: paymentMethod,
+          installments: paymentMethod === "credit_card" ? creditInstallments : 1,
           total_services: subtotalServices,
           total_products: subtotalProducts,
           total_discount: discountAmount,
@@ -481,6 +609,15 @@ export default function ComandaDetailsModal({
         .eq("id", safeOrder.id);
 
       if (closeErr) throw closeErr;
+
+      if (materialErrors.length > 0) {
+        setFeedback({
+          type: "error",
+          text: `Comanda #${numStr} fechada, mas a baixa de alguns insumos falhou (${materialErrors.join("; ")}). Confira o Estoque.`,
+        });
+        onOrderUpdated();
+        return;
+      }
 
       setFeedback({
         type: "success",
@@ -611,11 +748,12 @@ export default function ComandaDetailsModal({
                   const isService = it.item_type === "service";
                   const profName = it.professional?.name || "Salão";
 
+                  const itemMaterials = it.materials || [];
+                  const showMaterials = isService && (isEditable || itemMaterials.length > 0);
+
                   return (
-                    <div
-                      key={it.id}
-                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors"
-                    >
+                    <div key={it.id} className="hover:bg-slate-50/60 transition-colors">
+                    <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
                         <span className="text-base p-2 bg-gray-100 rounded-xl">
                           {isService ? "✂️" : "📦"}
@@ -659,6 +797,114 @@ export default function ComandaDetailsModal({
                           </button>
                         )}
                       </div>
+                    </div>
+
+                    {/* Insumos gastos no serviço (ficha técnica da comanda) */}
+                    {showMaterials && (
+                      <div className="px-3.5 pb-3 -mt-1 sm:pl-14">
+                        <div className="bg-amber-50/50 border border-amber-100 rounded-xl p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-amber-900">
+                            <span>
+                              🧪 Insumos gastos
+                              {itemMaterials.length === 0 && (
+                                <span className="font-normal text-amber-700/80"> — nenhum (serviço sem ficha técnica)</span>
+                              )}
+                            </span>
+                            {!isEditable && Number(it.material_cost) > 0 && (
+                              <span>Custo: R$ {Number(it.material_cost).toFixed(2)}</span>
+                            )}
+                          </div>
+
+                          {itemMaterials.map((m) => (
+                            <div key={m.id} className="flex items-center justify-between gap-2 text-[11px] text-gray-700">
+                              <span className="truncate">{m.item_name}</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isEditable ? (
+                                  <>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="0.001"
+                                      defaultValue={Number(m.quantity)}
+                                      onBlur={(e) => handleUpdateMaterialQty(it.id, m, e.target.value)}
+                                      className="w-20 px-2 py-0.5 border border-amber-200 rounded-lg text-right text-[11px] font-bold bg-white"
+                                      title="Quantidade gasta neste atendimento"
+                                    />
+                                    <span className="text-gray-500 w-6">{m.unit}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveMaterial(it.id, m.id)}
+                                      className="text-gray-300 hover:text-rose-600 cursor-pointer px-1"
+                                      title="Remover insumo"
+                                    >
+                                      ✕
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="font-mono">
+                                    {Number(m.quantity)} {m.unit}
+                                    {Number(m.total_cost) > 0 && ` · R$ ${Number(m.total_cost).toFixed(2)}`}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+
+                          {isEditable &&
+                            (addingMaterialFor === it.id ? (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <select
+                                  value={newMaterialId}
+                                  onChange={(e) => setNewMaterialId(e.target.value)}
+                                  className="flex-1 min-w-[140px] px-2 py-1 border border-amber-200 rounded-lg bg-white text-[11px]"
+                                >
+                                  <option value="">Selecione o insumo...</option>
+                                  {consumptionItems.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name}
+                                      {c.brand ? ` (${c.brand})` : ""} [{c.unit}]
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={newMaterialQty}
+                                  onChange={(e) => setNewMaterialQty(e.target.value)}
+                                  placeholder="Qtd"
+                                  className="w-20 px-2 py-1 border border-amber-200 rounded-lg bg-white text-[11px] text-right font-bold"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddMaterial(it.id)}
+                                  className="bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                                >
+                                  Adicionar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAddingMaterialFor(null)}
+                                  className="text-[11px] font-semibold text-gray-500 hover:text-gray-800 px-1 cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingMaterialFor(it.id);
+                                  setNewMaterialId("");
+                                  setNewMaterialQty("");
+                                }}
+                                className="text-[11px] font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
+                              >
+                                + Adicionar insumo
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
                     </div>
                   );
                 })}
@@ -961,7 +1207,7 @@ export default function ComandaDetailsModal({
                 <div>
                   <strong className="block font-bold">Comanda Finalizada e Liquidada!</strong>
                   <span className="text-[11px] text-emerald-700">
-                    Forma de Pagamento: <strong>{safeOrder.payment_method?.toUpperCase()}</strong> • Lançamento gerado no Contas a Receber.
+                    Forma de Pagamento: <strong>{paymentLabel(safeOrder.payment_method, safeOrder.installments)}</strong> • Lançamento gerado no Contas a Receber.
                   </span>
                 </div>
                 <span className="text-xl">✅</span>

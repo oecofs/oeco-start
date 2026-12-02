@@ -18,6 +18,9 @@ import ServiceModal from "@/components/beauty/ServiceModal";
 import ScheduleBlockModal from "@/components/beauty/ScheduleBlockModal";
 import AppointmentDetailsModal from "@/components/beauty/AppointmentDetailsModal";
 import ScheduleSettingsModal from "@/components/beauty/ScheduleSettingsModal";
+import CatalogListModal from "@/components/beauty/CatalogListModal";
+import { copyServiceMaterialsToOrderItem } from "@/lib/beauty/materials";
+import { round2 } from "@/lib/beauty/commission";
 
 export default function BeautyAgendaPage() {
   const { selectedCompany, isModuleAccessible, isMaster } = useCompany();
@@ -47,6 +50,9 @@ export default function BeautyAgendaPage() {
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
 
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+
+  // Listas de cadastro (para editar serviços e profissionais existentes)
+  const [catalogOpen, setCatalogOpen] = useState<"services" | "professionals" | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
@@ -126,36 +132,38 @@ export default function BeautyAgendaPage() {
         if (error) throw error;
         setFeedback({ type: "success", message: `Profissional "${data.name}" cadastrado com sucesso!` });
       }
-      setEditingProf(null);
+      // editingProf é limpo no onClose do modal
       fetchData();
     } catch (err: any) {
       throw err;
     }
   }
 
-  // Salvar Procedimento / Serviço
-  async function handleSaveService(data: Partial<BeautyService>) {
+  // Salvar Procedimento / Serviço — devolve o id para o modal gravar a ficha técnica
+  async function handleSaveService(data: Partial<BeautyService>): Promise<string | void> {
     if (!selectedCompany) return;
-    try {
-      if (editingService) {
-        const { error } = await supabase
-          .from("beauty_services")
-          .update({ ...data, updated_at: new Date().toISOString() })
-          .eq("id", editingService.id);
-        if (error) throw error;
-        setFeedback({ type: "success", message: `Serviço "${data.name}" atualizado!` });
-      } else {
-        const { error } = await supabase
-          .from("beauty_services")
-          .insert({ ...data, company_id: selectedCompany.id });
-        if (error) throw error;
-        setFeedback({ type: "success", message: `Serviço "${data.name}" cadastrado com sucesso!` });
-      }
-      setEditingService(null);
-      fetchData();
-    } catch (err: any) {
-      throw err;
+    let savedId: string;
+    if (editingService) {
+      const { error } = await supabase
+        .from("beauty_services")
+        .update({ ...data, updated_at: new Date().toISOString() })
+        .eq("id", editingService.id);
+      if (error) throw error;
+      savedId = editingService.id;
+      setFeedback({ type: "success", message: `Serviço "${data.name}" atualizado!` });
+    } else {
+      const { data: created, error } = await supabase
+        .from("beauty_services")
+        .insert({ ...data, company_id: selectedCompany.id })
+        .select("id")
+        .single();
+      if (error) throw error;
+      savedId = created.id;
+      setFeedback({ type: "success", message: `Serviço "${data.name}" cadastrado com sucesso!` });
     }
+    // editingService é limpo no onClose do modal (limpar aqui remontaria o modal no meio do salvamento)
+    fetchData();
+    return savedId;
   }
 
   // Salvar Bloqueio de Horário
@@ -250,24 +258,42 @@ export default function BeautyAgendaPage() {
             appt.professional?.default_commission_pct ||
             50
         );
-        const profAmount = (servPrice * commPct) / 100;
-        const salonAmount = servPrice - profAmount;
+        const profAmount = round2((servPrice * commPct) / 100);
+        const salonAmount = round2(servPrice - profAmount);
 
-        await supabase.from("beauty_order_items").insert({
-          company_id: selectedCompany.id,
-          order_id: newOrder.id,
-          item_type: "service",
-          service_id: appt.service_id,
-          professional_id: appt.professional_id,
-          item_name: appt.service?.name || "Procedimento",
-          quantity: 1,
-          unit_price: servPrice,
-          subtotal: servPrice,
-          commission_pct: commPct,
-          professional_amount: profAmount,
-          salon_amount: salonAmount,
-          settlement_status: "pending",
-        });
+        const { data: newItem, error: itemErr } = await supabase
+          .from("beauty_order_items")
+          .insert({
+            company_id: selectedCompany.id,
+            order_id: newOrder.id,
+            item_type: "service",
+            service_id: appt.service_id,
+            professional_id: appt.professional_id,
+            item_name: appt.service?.name || "Procedimento",
+            quantity: 1,
+            unit_price: servPrice,
+            subtotal: servPrice,
+            commission_pct: commPct,
+            professional_amount: profAmount,
+            salon_amount: salonAmount,
+            settlement_status: "pending",
+          })
+          .select("id")
+          .single();
+
+        if (itemErr) throw itemErr;
+
+        // Copia a ficha técnica (insumos) do serviço para o item da comanda
+        try {
+          await copyServiceMaterialsToOrderItem(
+            supabase,
+            selectedCompany.id,
+            newItem.id,
+            appt.service_id
+          );
+        } catch (matErr) {
+          console.error("Erro ao copiar ficha técnica do serviço:", matErr);
+        }
 
         // Atualiza totais da comanda
         await supabase
@@ -426,6 +452,16 @@ export default function BeautyAgendaPage() {
             <span>Comandas</span>
           </a>
 
+          {/* Botão Acerto de Comissões */}
+          <a
+            href="/beauty/comissoes"
+            className="border border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-900 text-xs font-bold px-3.5 py-2.5 rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+            title="Acerto de comissões dos profissionais parceiros"
+          >
+            <span>💈</span>
+            <span>Comissões</span>
+          </a>
+
           {/* Botão Liberar & Compartilhar Agenda */}
           <button
             type="button"
@@ -467,10 +503,7 @@ export default function BeautyAgendaPage() {
           {/* Botão Serviços */}
           <button
             type="button"
-            onClick={() => {
-              setEditingService(null);
-              setIsServiceModalOpen(true);
-            }}
+            onClick={() => setCatalogOpen("services")}
             className="border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs font-bold px-3.5 py-2.5 rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer bg-white"
           >
             <span>✨</span>
@@ -480,10 +513,7 @@ export default function BeautyAgendaPage() {
           {/* Botão Profissionais */}
           <button
             type="button"
-            onClick={() => {
-              setEditingProf(null);
-              setIsProfModalOpen(true);
-            }}
+            onClick={() => setCatalogOpen("professionals")}
             className="bg-primary hover:bg-primary-dark text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
           >
             <span>👥</span>
@@ -663,8 +693,37 @@ export default function BeautyAgendaPage() {
         />
       </div>
 
+      {/* Listas de Procedimentos / Profissionais (Novo + Editar) */}
+      <CatalogListModal
+        kind={catalogOpen}
+        onClose={() => setCatalogOpen(null)}
+        services={services}
+        professionals={professionals}
+        onNew={(kind) => {
+          setCatalogOpen(null);
+          if (kind === "services") {
+            setEditingService(null);
+            setIsServiceModalOpen(true);
+          } else {
+            setEditingProf(null);
+            setIsProfModalOpen(true);
+          }
+        }}
+        onEditService={(s) => {
+          setCatalogOpen(null);
+          setEditingService(s);
+          setIsServiceModalOpen(true);
+        }}
+        onEditProfessional={(p) => {
+          setCatalogOpen(null);
+          setEditingProf(p);
+          setIsProfModalOpen(true);
+        }}
+      />
+
       {/* Modal de Cadastro de Profissional */}
       <ProfessionalModal
+        key={`prof-${editingProf?.id ?? "new"}-${isProfModalOpen}`}
         isOpen={isProfModalOpen}
         onClose={() => {
           setIsProfModalOpen(false);
@@ -677,6 +736,7 @@ export default function BeautyAgendaPage() {
 
       {/* Modal de Cadastro de Serviços */}
       <ServiceModal
+        key={`svc-${editingService?.id ?? "new"}-${isServiceModalOpen}`}
         isOpen={isServiceModalOpen}
         onClose={() => {
           setIsServiceModalOpen(false);

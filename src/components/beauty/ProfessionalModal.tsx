@@ -74,6 +74,9 @@ export default function ProfessionalModal({
   const [deductCardFee, setDeductCardFee] = useState(
     professionalToEdit?.deduct_card_fee ?? true
   );
+  const [deductProductCost, setDeductProductCost] = useState(
+    professionalToEdit?.deduct_product_cost ?? false
+  );
 
   const [workingHours, setWorkingHours] = useState<BeautyWeeklyWorkingHours>(
     professionalToEdit?.working_hours || DEFAULT_WORKING_HOURS
@@ -126,6 +129,7 @@ export default function ProfessionalModal({
         color,
         default_commission_pct: parseFloat(commissionPct) || 50,
         deduct_card_fee: deductCardFee,
+        deduct_product_cost: deductProductCost,
         working_hours: workingHours,
         break_times: breakTimes,
       });
@@ -238,6 +242,40 @@ export default function ProfessionalModal({
                     onChange={(e) => setCommissionPct(e.target.value)}
                     className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs font-bold text-primary"
                   />
+                </div>
+
+                <div className="sm:col-span-2 bg-slate-50 border border-gray-200/80 rounded-xl p-3 space-y-2">
+                  <span className="block text-xs font-bold text-gray-800">
+                    Descontos no Acerto de Comissões (Lei 13.352)
+                  </span>
+                  <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deductCardFee}
+                      onChange={(e) => setDeductCardFee(e.target.checked)}
+                      className="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary/20"
+                    />
+                    <span>
+                      <strong>Descontar taxa da maquininha</strong>
+                      <span className="block text-[11px] text-gray-500">
+                        Débito, crédito e Pix conforme as taxas configuradas em Comissões.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deductProductCost}
+                      onChange={(e) => setDeductProductCost(e.target.checked)}
+                      className="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary/20"
+                    />
+                    <span>
+                      <strong>Descontar custo dos insumos</strong>
+                      <span className="block text-[11px] text-gray-500">
+                        Custo dos insumos da ficha técnica gastos nos serviços dele.
+                      </span>
+                    </span>
+                  </label>
                 </div>
 
                 <div className="sm:col-span-2 bg-slate-50 border border-gray-200/80 rounded-xl p-3">

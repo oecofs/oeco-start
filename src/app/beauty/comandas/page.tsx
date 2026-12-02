@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { BeautyOrder, BeautyProfessional, BeautyService } from "@/types/beauty";
 import NewOrderModal from "@/components/beauty/NewOrderModal";
 import ComandaDetailsModal from "@/components/beauty/ComandaDetailsModal";
+import { paymentLabel } from "@/lib/beauty/commission";
 
 export default function ComandasPage() {
   const { selectedCompany, isModuleAccessible } = useCompany();
@@ -264,6 +265,15 @@ export default function ComandasPage() {
           >
             <span>✂️</span>
             <span>Ver Agenda</span>
+          </Link>
+
+          {/* Link para Acerto de Comissões */}
+          <Link
+            href="/beauty/comissoes"
+            className="border border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-900 text-xs font-bold px-3.5 py-2.5 rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer"
+          >
+            <span>💈</span>
+            <span>Comissões</span>
           </Link>
 
           {/* Botão Nova Comanda */}
@@ -617,7 +627,7 @@ export default function ComandasPage() {
                           <td className="py-3 px-4 text-center">
                             {order.payment_method ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
-                                {order.payment_method}
+                                {paymentLabel(order.payment_method, order.installments)}
                               </span>
                             ) : (
                               <span className="text-gray-400 italic text-[11px]">-</span>

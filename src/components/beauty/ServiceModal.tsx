@@ -1,14 +1,23 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 import { BeautyService } from "@/types/beauty";
+import { InventoryItem } from "@/types/inventory";
 
 interface ServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (data: Partial<BeautyService>) => Promise<void>;
+  /** Salva o serviço e devolve o id dele (necessário para gravar a ficha técnica). */
+  onSave: (data: Partial<BeautyService>) => Promise<string | void>;
   serviceToEdit?: BeautyService | null;
   companyId: string;
+}
+
+interface FichaRow {
+  key: string;
+  inventory_item_id: string;
+  quantity: string;
 }
 
 const CATEGORIES = [
@@ -23,6 +32,10 @@ const CATEGORIES = [
   "Outro",
 ];
 
+function newRowKey() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
 export default function ServiceModal({
   isOpen,
   onClose,
@@ -30,6 +43,8 @@ export default function ServiceModal({
   serviceToEdit,
   companyId,
 }: ServiceModalProps) {
+  const supabase = useMemo(() => createClient(), []);
+
   const [name, setName] = useState(serviceToEdit?.name || "");
   const [category, setCategory] = useState(serviceToEdit?.category || CATEGORIES[0]);
   const [price, setPrice] = useState(String(serviceToEdit?.price || "50.00"));
@@ -44,10 +59,106 @@ export default function ServiceModal({
   );
   const [description, setDescription] = useState(serviceToEdit?.description || "");
 
+  // Ficha técnica (insumos de estoque gastos no serviço)
+  const [consumptionItems, setConsumptionItems] = useState<InventoryItem[]>([]);
+  const [fichaRows, setFichaRows] = useState<FichaRow[]>([]);
+  const [fichaLoaded, setFichaLoaded] = useState(false);
+  const [fichaError, setFichaError] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Carrega insumos disponíveis e a ficha atual do serviço — ANTES do return condicional (Regra dos Hooks)
+  useEffect(() => {
+    if (!isOpen || !companyId) return;
+    let cancelled = false;
+
+    async function loadFicha() {
+      setFichaError(null);
+      try {
+        const { data: invData, error: invErr } = await supabase
+          .from("inventory_items")
+          .select("*")
+          .eq("company_id", companyId)
+          .eq("is_active", true)
+          .in("purpose", ["internal_consumption", "hybrid"])
+          .order("name");
+        if (invErr) throw invErr;
+
+        let rows: FichaRow[] = [];
+        if (serviceToEdit?.id) {
+          const { data: fichaData, error: fichaErr } = await supabase
+            .from("beauty_service_materials")
+            .select("inventory_item_id, quantity")
+            .eq("service_id", serviceToEdit.id);
+          if (fichaErr) throw fichaErr;
+          rows = (fichaData || []).map((f: any) => ({
+            key: newRowKey(),
+            inventory_item_id: f.inventory_item_id,
+            quantity: String(f.quantity),
+          }));
+        }
+
+        if (cancelled) return;
+        setConsumptionItems(invData || []);
+        setFichaRows(rows);
+        setFichaLoaded(true);
+      } catch (err: any) {
+        if (cancelled) return;
+        console.error("Erro ao carregar ficha técnica:", err);
+        setFichaError(
+          "Não foi possível carregar a ficha técnica (a migration 044 já foi aplicada?). O serviço pode ser salvo normalmente."
+        );
+      }
+    }
+
+    loadFicha();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, companyId, serviceToEdit?.id, supabase]);
+
+  const fichaEstimatedCost = useMemo(() => {
+    return fichaRows.reduce((sum, r) => {
+      const inv = consumptionItems.find((c) => c.id === r.inventory_item_id);
+      const qty = parseFloat(r.quantity.replace(",", ".")) || 0;
+      return sum + qty * (Number(inv?.average_cost) || 0);
+    }, 0);
+  }, [fichaRows, consumptionItems]);
+
   if (!isOpen) return null;
+
+  function updateRow(key: string, field: "inventory_item_id" | "quantity", value: string) {
+    setFichaRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
+  }
+
+  async function saveFicha(serviceId: string) {
+    // Consolida linhas válidas (mesmo insumo repetido → soma as quantidades)
+    const byItem = new Map<string, number>();
+    for (const r of fichaRows) {
+      const qty = parseFloat(r.quantity.replace(",", "."));
+      if (!r.inventory_item_id || isNaN(qty) || qty <= 0) continue;
+      byItem.set(r.inventory_item_id, (byItem.get(r.inventory_item_id) || 0) + qty);
+    }
+
+    const { error: delErr } = await supabase
+      .from("beauty_service_materials")
+      .delete()
+      .eq("service_id", serviceId);
+    if (delErr) throw delErr;
+
+    if (byItem.size === 0) return;
+
+    const { error: insErr } = await supabase.from("beauty_service_materials").insert(
+      Array.from(byItem.entries()).map(([inventory_item_id, quantity]) => ({
+        company_id: companyId,
+        service_id: serviceId,
+        inventory_item_id,
+        quantity,
+      }))
+    );
+    if (insErr) throw insErr;
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -58,8 +169,10 @@ export default function ServiceModal({
 
     setSaving(true);
     setError(null);
+
+    let savedId: string | void;
     try {
-      await onSave({
+      savedId = await onSave({
         company_id: companyId,
         name: name.trim(),
         category,
@@ -69,12 +182,27 @@ export default function ServiceModal({
         default_commission_pct: commissionPct ? parseFloat(commissionPct) : null,
         description: description.trim() || null,
       });
-      onClose();
     } catch (err: any) {
       setError(err?.message || "Erro ao salvar serviço.");
-    } finally {
       setSaving(false);
+      return;
     }
+
+    // Só grava a ficha se ela foi carregada (evita apagar uma ficha que não conseguimos ler)
+    if (savedId && fichaLoaded) {
+      try {
+        await saveFicha(savedId);
+      } catch (err: any) {
+        setError(
+          "O serviço foi salvo, mas a ficha técnica não: " + (err?.message || "erro desconhecido")
+        );
+        setSaving(false);
+        return;
+      }
+    }
+
+    setSaving(false);
+    onClose();
   }
 
   return (
@@ -91,7 +219,7 @@ export default function ServiceModal({
                 {serviceToEdit ? "Editar Procedimento / Serviço" : "Novo Procedimento / Serviço"}
               </h2>
               <p className="text-xs text-gray-500">
-                Defina o valor e a duração para os blocos da agenda
+                Defina o valor, a duração e os insumos gastos
               </p>
             </div>
           </div>
@@ -223,6 +351,85 @@ export default function ServiceModal({
             />
           </div>
 
+          {/* Ficha Técnica */}
+          <div className="bg-amber-50/50 border border-amber-100 rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="block text-xs font-bold text-amber-900">🧪 Ficha Técnica (insumos gastos)</span>
+                <span className="block text-[11px] text-amber-800/80">
+                  Baixados do estoque ao fechar a comanda. O custo pode ser descontado da comissão.
+                </span>
+              </div>
+              {fichaRows.length > 0 && (
+                <span className="text-[11px] font-bold text-amber-900 shrink-0">
+                  Custo est.: R$ {fichaEstimatedCost.toFixed(2)}
+                </span>
+              )}
+            </div>
+
+            {fichaError ? (
+              <p className="text-[11px] text-rose-700">{fichaError}</p>
+            ) : !fichaLoaded ? (
+              <p className="text-[11px] text-gray-400">Carregando insumos...</p>
+            ) : consumptionItems.length === 0 ? (
+              <p className="text-[11px] text-amber-800">
+                Nenhum insumo de consumo interno cadastrado no Estoque ainda.
+              </p>
+            ) : (
+              <>
+                {fichaRows.map((r) => {
+                  const inv = consumptionItems.find((c) => c.id === r.inventory_item_id);
+                  return (
+                    <div key={r.key} className="flex items-center gap-1.5">
+                      <select
+                        value={r.inventory_item_id}
+                        onChange={(e) => updateRow(r.key, "inventory_item_id", e.target.value)}
+                        className="flex-1 min-w-0 px-2 py-1.5 border border-amber-200 rounded-lg bg-white text-[11px]"
+                      >
+                        <option value="">Selecione o insumo...</option>
+                        {consumptionItems.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                            {c.brand ? ` (${c.brand})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={r.quantity}
+                        onChange={(e) => updateRow(r.key, "quantity", e.target.value)}
+                        placeholder="Qtd"
+                        className="w-20 px-2 py-1.5 border border-amber-200 rounded-lg bg-white text-[11px] text-right font-bold"
+                      />
+                      <span className="text-[11px] text-gray-500 w-6">{inv?.unit || ""}</span>
+                      <button
+                        type="button"
+                        onClick={() => setFichaRows((prev) => prev.filter((x) => x.key !== r.key))}
+                        className="text-gray-300 hover:text-rose-600 px-1 cursor-pointer"
+                        title="Remover insumo"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFichaRows((prev) => [
+                      ...prev,
+                      { key: newRowKey(), inventory_item_id: "", quantity: "" },
+                    ])
+                  }
+                  className="text-[11px] font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
+                >
+                  + Adicionar insumo
+                </button>
+              </>
+            )}
+          </div>
+
           <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2 pt-3 border-t border-gray-100">
             <button
               type="button"
@@ -244,4 +451,3 @@ export default function ServiceModal({
     </div>
   );
 }
-

@@ -75,6 +75,7 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
       ? [
           { href: "/beauty/agenda", label: "Agenda Salão", icon: "✂️" },
           { href: "/beauty/comandas", label: "Comandas", icon: "🧾" },
+          { href: "/beauty/comissoes", label: "Comissões", icon: "💈" },
           { href: "/beauty/calculadora", label: "Precificação", icon: "🧮" },
         ]
       : []),
