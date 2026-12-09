@@ -13,6 +13,8 @@ import CustomersManager, { Customer } from "@/components/CustomersManager";
 import CustomerFinancialProfileDrawer from "@/components/CustomerFinancialProfileDrawer";
 import WhatsAppMessageModal from "@/components/WhatsAppMessageModal";
 import AudioTransactionModal from "@/components/AudioTransactionModal";
+import ListFilterBar from "@/components/finance/ListFilterBar";
+import { matchesSearch, useUrlFilters } from "@/lib/finance/listSearch";
 
 type Receivable = {
   id: string;
@@ -170,7 +172,9 @@ export default function ReceivablesPage() {
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [filter, setFilter] = useState<"all" | "pending" | "overdue" | "received">("all");
+  // Filtro e pesquisa (guardados na URL)
+  const { filters: listFilters, setFilter: setListFilter, resetFilters } = useUrlFilters({ q: "", status: "all" });
+  const filter = listFilters.status as "all" | "pending" | "overdue" | "received";
 
   const emptyForm: FormData = {
     client_name: "",
@@ -396,12 +400,19 @@ export default function ReceivablesPage() {
   // Títulos filtrados
   const filteredReceivables = useMemo(() => {
     return receivables.filter((r) => {
-      if (filter === "pending") return r.status === "open" || r.status === "partial";
-      if (filter === "overdue") return r.status === "overdue";
-      if (filter === "received") return r.status === "received";
-      return true;
+      if (filter === "pending" && !(r.status === "open" || r.status === "partial")) return false;
+      if (filter === "overdue" && r.status !== "overdue") return false;
+      if (filter === "received" && r.status !== "received") return false;
+
+      const contract = r.contract_id ? contracts.find((c) => c.id === r.contract_id) : null;
+      const amount = Number(r.amount);
+      return matchesSearch(
+        listFilters.q,
+        [r.client_name, r.description, r.nf_number, contract?.title, contract?.client_name],
+        [amount, Math.max(0, amount - Number(r.received_amount || 0))]
+      );
     });
-  }, [receivables, filter]);
+  }, [receivables, filter, listFilters.q, contracts]);
 
   // Gerador de Parcelas em tempo real para o Modal de Contratos
   const previewInstallments = useMemo(() => {
@@ -1186,44 +1197,32 @@ export default function ReceivablesPage() {
               </div>
             </div>
 
-            {/* Filtros Rápidos de Status */}
-            <div className="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3 flex-wrap shadow-xs">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider mr-2">
-                  Filtrar:
-                </span>
-                {[
-                  { id: "all", label: "Todos", count: receivables.length },
-                  { id: "pending", label: "⏳ A Vencer", count: stats.openCount },
-                  { id: "overdue", label: "🚨 Em Atraso", count: stats.overdueCount },
-                  { id: "received", label: "✓ Recebidos", count: stats.receivedCount },
-                ].map((st) => (
-                  <button
-                    key={st.id}
-                    onClick={() => setFilter(st.id as any)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                      filter === st.id
-                        ? "bg-primary text-white shadow-xs"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
-                  >
-                    <span>{st.label}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                        filter === st.id ? "bg-white/20 text-white" : "bg-white text-slate-700"
-                      }`}
-                    >
-                      {st.count}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            {/* Filtro e Pesquisa */}
+            <ListFilterBar
+              search={listFilters.q}
+              onSearchChange={(v) => setListFilter("q", v)}
+              searchPlaceholder="Buscar por cliente, contrato, descrição, NF ou valor (ex.: 1.500)"
+              status={filter}
+              onStatusChange={(v) => setListFilter("status", v)}
+              statusOptions={[
+                { id: "all", label: "Todos", count: receivables.length },
+                { id: "pending", label: "⏳ A Vencer", count: stats.openCount },
+                { id: "overdue", label: "🚨 Em Atraso", count: stats.overdueCount },
+                { id: "received", label: "✓ Recebidos", count: stats.receivedCount },
+              ]}
+            />
 
             {/* Tabela de Recebíveis */}
             {loading ? (
               <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
                 <p className="text-gray-400 text-sm">Carregando recebíveis...</p>
+              </div>
+            ) : receivables.length > 0 && filteredReceivables.length === 0 ? (
+              <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
+                <p className="text-gray-500 font-semibold mb-1">Nenhum recebível encontrado com esses filtros.</p>
+                <button type="button" onClick={resetFilters} className="mt-2 text-xs font-bold text-primary hover:underline">
+                  Limpar filtros
+                </button>
               </div>
             ) : filteredReceivables.length === 0 ? (
               <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
