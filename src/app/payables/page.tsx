@@ -13,6 +13,17 @@ import SuppliersManager from "@/components/SuppliersManager";
 import SupplierFinancialProfileDrawer from "@/components/SupplierFinancialProfileDrawer";
 import { uploadFinancialDocument } from "@/lib/storage/attachments";
 import AudioTransactionModal from "@/components/AudioTransactionModal";
+import ListFilterBar from "@/components/finance/ListFilterBar";
+import { matchesSearch, parseSearchAmount, useUrlFilters } from "@/lib/finance/listSearch";
+import {
+  PayablePayment,
+  PayableBalance,
+  PAYMENT_KIND_LABEL,
+  computePayableBalance,
+  groupPaymentsByPayable,
+} from "@/lib/finance/payablePayments";
+
+type LinkedTrx = { id: string; amount: number; date: string; description: string; month_ref: string };
 
 export type Supplier = {
   id: string;
@@ -48,6 +59,8 @@ export type Payable = {
   is_active: boolean;
   created_at: string;
   isOverdueFromPast?: boolean;
+  isPastDue?: boolean; // vencida com saldo em aberto (vale também para parcial)
+  balance?: PayableBalance;
   is_refundable_cost?: boolean;
   legal_case_id?: string | null;
   refund_status?: "pending" | "invoiced" | "refunded" | "non_refundable" | null;
@@ -83,9 +96,26 @@ export default function PayablesPage() {
   const [loading, setLoading] = useState(true);
 
   // Mapeamento de transações bancárias vinculadas às contas a pagar
-  const [linkedTransactionsMap, setLinkedTransactionsMap] = useState<
-    Map<string, { id: string; amount: number; date: string; description: string; month_ref: string }>
-  >(new Map());
+  const [linkedTransactionsMap, setLinkedTransactionsMap] = useState<Map<string, LinkedTrx[]>>(new Map());
+  // Baixas em espécie / desconto / juros (migration 053)
+  const [paymentsMap, setPaymentsMap] = useState<Map<string, PayablePayment[]>>(new Map());
+  // Seleção para estorno em lote
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [historyPayableId, setHistoryPayableId] = useState<string | null>(null);
+  const [reversing, setReversing] = useState(false);
+
+  // Filtro e pesquisa (guardados na URL)
+  const { filters, setFilter, resetFilters, isFiltered } = useUrlFilters({
+    q: "",
+    status: "all",
+    origin: "all",
+    cat: "",
+    cc: "",
+    from: "",
+    to: "",
+    all: "",
+  });
+  const searchAllMonths = filters.all === "1" && filters.q.trim().length > 0;
 
   // Estado do Modal de Cadastro
   const [showModal, setShowModal] = useState(false);
@@ -253,77 +283,114 @@ export default function PayablesPage() {
     setLoading(true);
 
     try {
-      // 1. Contas a pagar do mês selecionado
-      const { data: monthData, error: mErr } = await supabase
-        .from("payables")
-        .select("*")
-        .eq("company_id", selectedCompany.id)
-        .eq("month_ref", selectedMonth)
-        .eq("is_active", true)
-        .order("due_date", { ascending: true });
+      let monthData: any[] | null = null;
+      let pastOverdueData: any[] | null = null;
 
-      if (mErr) console.error("Erro ao buscar contas do mês:", mErr);
+      if (searchAllMonths) {
+        // Busca em todos os meses (no banco, por fornecedor / descrição / observações / valor)
+        const safe = filters.q.replace(/[,()%*\\]/g, " ").trim();
+        const ors = [
+          `supplier_name.ilike.%${safe}%`,
+          `description.ilike.%${safe}%`,
+          `notes.ilike.%${safe}%`,
+        ];
+        const amountTerm = parseSearchAmount(filters.q);
+        if (amountTerm !== null) ors.push(`amount.eq.${amountTerm}`);
 
-      // 2. Contas de meses anteriores não pagas (Rolagem de atrasados)
-      const { data: pastOverdueData, error: pErr } = await supabase
-        .from("payables")
-        .select("*")
-        .eq("company_id", selectedCompany.id)
-        .lt("month_ref", selectedMonth)
-        .eq("is_active", true)
-        .neq("status", "paid")
-        .order("due_date", { ascending: true });
+        const { data, error } = await supabase
+          .from("payables")
+          .select("*")
+          .eq("company_id", selectedCompany.id)
+          .eq("is_active", true)
+          .or(ors.join(","))
+          .order("due_date", { ascending: false })
+          .limit(500);
+        if (error) console.error("Erro na busca em todos os meses:", error);
+        monthData = data;
+        pastOverdueData = [];
+      } else {
+        // 1. Contas a pagar do mês selecionado
+        const { data, error: mErr } = await supabase
+          .from("payables")
+          .select("*")
+          .eq("company_id", selectedCompany.id)
+          .eq("month_ref", selectedMonth)
+          .eq("is_active", true)
+          .order("due_date", { ascending: true });
+        if (mErr) console.error("Erro ao buscar contas do mês:", mErr);
+        monthData = data;
 
-      if (pErr) console.error("Erro ao buscar contas anteriores:", pErr);
+        // 2. Contas de meses anteriores não pagas (Rolagem de atrasados)
+        const { data: past, error: pErr } = await supabase
+          .from("payables")
+          .select("*")
+          .eq("company_id", selectedCompany.id)
+          .lt("month_ref", selectedMonth)
+          .eq("is_active", true)
+          .neq("status", "paid")
+          .order("due_date", { ascending: true });
+        if (pErr) console.error("Erro ao buscar contas anteriores:", pErr);
+        pastOverdueData = past;
+      }
 
-      // 3. Transações bancárias vinculadas a contas a pagar
-      const { data: linkedTrxs, error: tErr } = await supabase
-        .from("transactions")
-        .select("id, payable_id, amount, date, description, month_ref")
-        .eq("company_id", selectedCompany.id)
-        .not("payable_id", "is", null);
+      // 3. Transações bancárias vinculadas + baixas manuais das contas carregadas
+      const allIds = [...(monthData || []), ...(pastOverdueData || [])].map((p) => p.id);
+      const [trxRes, ppRes] = allIds.length
+        ? await Promise.all([
+            supabase
+              .from("transactions")
+              .select("id, payable_id, amount, date, description, month_ref")
+              .eq("company_id", selectedCompany.id)
+              .in("payable_id", allIds)
+              .order("date", { ascending: true }),
+            supabase
+              .from("payable_payments")
+              .select("id, payable_id, kind, amount, paid_at, transaction_id, notes, created_at")
+              .in("payable_id", allIds)
+              .order("paid_at", { ascending: true }),
+          ])
+        : [{ data: [], error: null }, { data: [], error: null }];
 
-      if (tErr) console.error("Erro ao buscar transações vinculadas:", tErr);
+      if (trxRes.error) console.error("Erro ao buscar transações vinculadas:", trxRes.error);
+      if (ppRes.error) console.error("Erro ao buscar baixas (rodou a migration 053?):", ppRes.error);
 
-      const trxMap = new Map<string, { id: string; amount: number; date: string; description: string; month_ref: string }>();
-      (linkedTrxs || []).forEach((t) => {
-        if (t.payable_id) {
-          trxMap.set(t.payable_id, {
-            id: t.id,
-            amount: Math.abs(Number(t.amount)),
-            date: t.date,
-            description: t.description,
-            month_ref: t.month_ref,
-          });
-        }
+      const trxMap = new Map<string, LinkedTrx[]>();
+      (trxRes.data || []).forEach((t: any) => {
+        if (!t.payable_id) return;
+        const item = {
+          id: t.id,
+          amount: Math.abs(Number(t.amount)),
+          date: t.date,
+          description: t.description,
+          month_ref: t.month_ref,
+        };
+        const list = trxMap.get(t.payable_id);
+        if (list) list.push(item);
+        else trxMap.set(t.payable_id, [item]);
       });
       setLinkedTransactionsMap(trxMap);
 
+      const payMap = groupPaymentsByPayable((ppRes.data as PayablePayment[]) || []);
+      setPaymentsMap(payMap);
+
       const today = new Date().toISOString().split("T")[0];
 
+      // Status e valor pago vêm calculados do banco (trigger recalc_payable).
+      // Aqui só marcamos atraso, que depende da data de hoje.
       function enrichPayable(p: any, isPastOverdue: boolean): Payable {
-        const linked = trxMap.get(p.id);
-        const actualPaid = linked ? linked.amount : Number(p.paid_amount || 0);
-        const isPaid = (actualPaid >= Number(p.amount) && Number(p.amount) > 0) || p.status === "paid";
-        const isPartial = actualPaid > 0 && actualPaid < Number(p.amount);
-
-        let finalStatus: Payable["status"] = isPaid
-          ? "paid"
-          : isPartial
-          ? "partial"
-          : p.due_date < today
-          ? "overdue"
-          : p.status === "open"
-          ? "open"
-          : p.status;
+        const balance = computePayableBalance(Number(p.amount), Number(p.paid_amount || 0), payMap.get(p.id));
+        const isPastDue = p.status !== "paid" && p.status !== "cancelled" && p.due_date < today;
+        const finalStatus: Payable["status"] =
+          p.status === "open" && isPastDue ? "overdue" : p.status;
 
         return {
           ...p,
           amount: Number(p.amount),
-          paid_amount: actualPaid,
-          paid_at: linked ? linked.date : p.paid_at,
+          paid_amount: Number(p.paid_amount || 0),
           status: finalStatus,
           isOverdueFromPast: isPastOverdue,
+          isPastDue,
+          balance,
         };
       }
 
@@ -331,25 +398,73 @@ export default function PayablesPage() {
       const listPast = (pastOverdueData || []).map((p) => enrichPayable(p, true));
 
       setPayables([...listPast, ...listMonth]);
+      setSelectedIds(new Set());
     } catch (err) {
       console.error("Erro geral ao carregar payables:", err);
     } finally {
       setLoading(false);
     }
-  }, [selectedCompany, selectedMonth, supabase]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCompany, selectedMonth, supabase, searchAllMonths, searchAllMonths ? filters.q : ""]);
 
   useEffect(() => {
     loadPayables();
   }, [loadPayables]);
 
   // Cálculos dos KPIs
+  // Lista após filtros e pesquisa
+  const filteredPayables = useMemo(() => {
+    const catIds = filters.cat
+      ? new Set([filters.cat, ...categories.filter((c) => c.parent_id === filters.cat).map((c) => c.id)])
+      : null;
+
+    return payables.filter((p) => {
+      // "overdue" = aberta e vencida (calculado em enrichPayable), por isso não entra em "Em aberto"
+      if (filters.status === "open" && p.status !== "open") return false;
+      if (filters.status === "partial" && p.status !== "partial") return false;
+      if (filters.status === "overdue" && !p.isPastDue) return false;
+      if (filters.status === "paid" && p.status !== "paid") return false;
+
+      const hasBank = (linkedTransactionsMap.get(p.id) || []).length > 0;
+      const hasCash = (p.balance?.cash || 0) > 0;
+      if (filters.origin === "bank" && !hasBank) return false;
+      if (filters.origin === "cash" && !hasCash) return false;
+      if (filters.origin === "none" && (hasBank || hasCash)) return false;
+
+      if (catIds && !(p.category_id && catIds.has(p.category_id))) return false;
+      if (filters.cc && p.cost_center !== filters.cc) return false;
+      if (filters.from && p.due_date < filters.from) return false;
+      if (filters.to && p.due_date > filters.to) return false;
+
+      return matchesSearch(
+        filters.q,
+        [p.supplier_name, p.description, p.notes],
+        [p.amount, p.balance?.remaining ?? p.amount]
+      );
+    });
+  }, [payables, filters, categories, linkedTransactionsMap]);
+
+  const statusCounts = useMemo(() => {
+    return {
+      all: payables.length,
+      open: payables.filter((p) => p.status === "open").length,
+      partial: payables.filter((p) => p.status === "partial").length,
+      overdue: payables.filter((p) => p.isPastDue).length,
+      paid: payables.filter((p) => p.status === "paid").length,
+    };
+  }, [payables]);
+
+  const moreFiltersActive = [filters.origin !== "all", filters.cat, filters.cc, filters.from, filters.to].filter(
+    Boolean
+  ).length;
+
   const kpis = useMemo(() => {
     let totalScheduled = 0;
     let totalPaid = 0;
     let totalOpen = 0;
     let totalOverdue = 0;
 
-    payables.forEach((p) => {
+    filteredPayables.forEach((p) => {
       const amt = p.amount;
       const pd = p.paid_amount;
 
@@ -357,7 +472,9 @@ export default function PayablesPage() {
         totalPaid += pd || amt;
       } else if (p.status === "partial") {
         totalPaid += pd;
-        totalOpen += amt - pd;
+        const rest = p.balance ? p.balance.remaining : amt - pd;
+        if (p.isPastDue) totalOverdue += rest;
+        else totalOpen += rest;
       } else if (p.status === "overdue") {
         totalOverdue += amt;
       } else {
@@ -368,7 +485,7 @@ export default function PayablesPage() {
     });
 
     return { totalScheduled, totalPaid, totalOpen, totalOverdue };
-  }, [payables]);
+  }, [filteredPayables]);
 
   // Abre Modal de Novo/Editar
   const handleOpenModal = (payable?: Payable) => {
@@ -671,34 +788,120 @@ export default function PayablesPage() {
     }
   };
 
-  // Quitação Manual (Espécie / Fora do Extrato)
+  // Pagamento em espécie / fora do extrato → nova baixa (o banco recalcula a conta)
+  const openManualPayment = (item: Payable) => {
+    const rest = item.balance ? item.balance.remaining : item.amount - (item.paid_amount || 0);
+    setManualPayPayable(item);
+    setManualPayAmount(String(Math.max(0, Math.round(rest * 100) / 100)).replace(".", ","));
+    setManualPayDate(new Date().toISOString().split("T")[0]);
+  };
+
   const handleSaveManualPayment = async () => {
-    if (!manualPayPayable) return;
-    const pdAmount = parseFloat(manualPayAmount.replace(",", "."));
+    if (!manualPayPayable || !selectedCompany) return;
+    const pdAmount = Math.round(parseFloat(manualPayAmount.replace(/\./g, "").replace(",", ".")) * 100) / 100;
     if (isNaN(pdAmount) || pdAmount <= 0) {
       alert("Informe um valor pago válido.");
       return;
     }
 
-    try {
-      const isFull = pdAmount >= manualPayPayable.amount;
-      const { error } = await supabase
-        .from("payables")
-        .update({
-          status: isFull ? "paid" : "partial",
-          paid_amount: pdAmount,
-          paid_at: manualPayDate,
-          is_manual_paid: true,
-        })
-        .eq("id", manualPayPayable.id);
+    const rest = manualPayPayable.balance
+      ? manualPayPayable.balance.remaining
+      : manualPayPayable.amount - (manualPayPayable.paid_amount || 0);
+    const over = Math.round((pdAmount - rest) * 100) / 100;
 
+    let registerInterest = false;
+    if (over >= 0.01) {
+      registerInterest = confirm(
+        `O valor informado é ${formatCurrency(over)} maior que o saldo da conta (${formatCurrency(rest)}).\n\n` +
+          `OK = registrar a diferença como juros/multa\nCancelar = lançar sem registrar a diferença`
+      );
+    }
+
+    try {
+      const rows: any[] = [
+        {
+          company_id: selectedCompany.id,
+          payable_id: manualPayPayable.id,
+          kind: "cash",
+          amount: pdAmount,
+          paid_at: manualPayDate,
+        },
+      ];
+      if (registerInterest) {
+        rows.push({
+          company_id: selectedCompany.id,
+          payable_id: manualPayPayable.id,
+          kind: "interest",
+          amount: over,
+          paid_at: manualPayDate,
+          notes: "Juros/multa no pagamento em espécie",
+        });
+      }
+      const { error } = await supabase.from("payable_payments").insert(rows);
       if (error) throw error;
 
       setManualPayPayable(null);
       await loadPayables();
     } catch (err: any) {
-      alert(`Erro na quitação manual: ${err.message}`);
+      alert(`Erro no pagamento em espécie: ${err.message}`);
     }
+  };
+
+  // Estorna uma baixa manual (espécie / desconto / juros lançados fora do extrato)
+  const handleReversePayment = async (payment: PayablePayment) => {
+    if (
+      !confirm(
+        `Estornar ${PAYMENT_KIND_LABEL[payment.kind].toLowerCase()} de ${formatCurrency(Number(payment.amount))} ` +
+          `(${formatDate(payment.paid_at)})?\n\nO saldo volta a ficar em aberto.`
+      )
+    )
+      return;
+    const { error } = await supabase.from("payable_payments").delete().eq("id", payment.id);
+    if (error) {
+      alert(`Erro ao estornar: ${error.message}`);
+      return;
+    }
+    await loadPayables();
+  };
+
+  // Estorno em lote: remove todas as baixas manuais (não mexe no que veio do extrato)
+  const handleBulkReverse = async () => {
+    const ids = Array.from(selectedIds).filter((id) => (paymentsMap.get(id) || []).some((pp) => !pp.transaction_id));
+    if (ids.length === 0) {
+      alert("Nenhuma das contas selecionadas tem baixa em espécie para estornar.");
+      return;
+    }
+    if (
+      !confirm(
+        `Estornar as baixas em espécie de ${ids.length} conta(s)?\n\n` +
+          `Elas voltam para "Aberto" (ou "Parcial", se tiverem pagamento pelo extrato) e passam a aparecer na conciliação.`
+      )
+    )
+      return;
+
+    setReversing(true);
+    try {
+      const { error } = await supabase
+        .from("payable_payments")
+        .delete()
+        .in("payable_id", ids)
+        .is("transaction_id", null);
+      if (error) throw error;
+      await loadPayables();
+    } catch (err: any) {
+      alert(`Erro no estorno: ${err.message}`);
+    } finally {
+      setReversing(false);
+    }
+  };
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   // Excluir Conta a Pagar
@@ -803,7 +1006,7 @@ export default function PayablesPage() {
           <div className="bg-white rounded-xl border border-emerald-100 bg-emerald-50/20 p-5 shadow-2xs">
             <p className="text-xs font-semibold text-emerald-700 uppercase tracking-wider">Pago / Liquidado</p>
             <p className="text-2xl font-bold text-emerald-600 mt-1">{formatCurrency(kpis.totalPaid)}</p>
-            <p className="text-xs text-emerald-600/80 mt-1">Confirmado via extrato bancário</p>
+            <p className="text-xs text-emerald-600/80 mt-1">Extrato bancário + pagamentos em espécie</p>
           </div>
 
           <div className="bg-white rounded-xl border border-blue-100 bg-blue-50/20 p-5 shadow-2xs">
@@ -819,15 +1022,151 @@ export default function PayablesPage() {
           </div>
         </div>
 
+        {/* Filtro e Pesquisa */}
+        <ListFilterBar
+          search={filters.q}
+          onSearchChange={(v) => setFilter("q", v)}
+          searchPlaceholder="Buscar por fornecedor, descrição, observação ou valor (ex.: 1.500)"
+          status={filters.status}
+          onStatusChange={(v) => setFilter("status", v)}
+          statusOptions={[
+            { id: "all", label: "Todos", count: statusCounts.all },
+            { id: "open", label: "⏳ Em aberto", count: statusCounts.open },
+            { id: "partial", label: "◐ Parciais", count: statusCounts.partial },
+            { id: "overdue", label: "🚨 Atrasados", count: statusCounts.overdue },
+            { id: "paid", label: "✓ Pagos", count: statusCounts.paid },
+          ]}
+          extra={
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 cursor-pointer select-none px-1">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-gray-300"
+                checked={filters.all === "1"}
+                onChange={(e) => setFilter("all", e.target.checked ? "1" : "")}
+              />
+              Buscar em todos os meses
+            </label>
+          }
+          moreFiltersActive={moreFiltersActive}
+          moreFilters={
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="block font-semibold text-gray-600">Origem do pagamento</span>
+                <select
+                  value={filters.origin}
+                  onChange={(e) => setFilter("origin", e.target.value)}
+                  className="w-full px-2.5 py-2 border border-gray-300 rounded-lg bg-white"
+                >
+                  <option value="all">Todas</option>
+                  <option value="bank">Conciliadas no extrato</option>
+                  <option value="cash">Pagas em espécie</option>
+                  <option value="none">Sem vínculo</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="block font-semibold text-gray-600">Categoria</span>
+                <select
+                  value={filters.cat}
+                  onChange={(e) => setFilter("cat", e.target.value)}
+                  className="w-full px-2.5 py-2 border border-gray-300 rounded-lg bg-white"
+                >
+                  <option value="">Todas</option>
+                  {parentCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="block font-semibold text-gray-600">Centro de custo</span>
+                <select
+                  value={filters.cc}
+                  onChange={(e) => setFilter("cc", e.target.value)}
+                  className="w-full px-2.5 py-2 border border-gray-300 rounded-lg bg-white"
+                >
+                  <option value="">Todos</option>
+                  {costCenters.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="space-y-1">
+                <span className="block font-semibold text-gray-600">Vencimento entre</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={filters.from}
+                    onChange={(e) => setFilter("from", e.target.value)}
+                    className="w-full px-2 py-1.5 border border-gray-300 rounded-lg"
+                  />
+                  <span className="text-gray-400">e</span>
+                  <input
+                    type="date"
+                    value={filters.to}
+                    onChange={(e) => setFilter("to", e.target.value)}
+                    className="w-full px-2 py-1.5 border border-gray-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+          }
+        />
+
+        {searchAllMonths && (
+          <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2 -mt-3">
+            Mostrando resultados de todos os meses para “{filters.q}”. Desmarque “Buscar em todos os meses” para voltar ao mês selecionado.
+          </p>
+        )}
+
         {/* Tabela de Contas a Pagar */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between gap-3 flex-wrap">
             <h2 className="text-base font-semibold text-gray-800">Compromissos Financeiros</h2>
-            <span className="text-xs text-gray-500 font-medium">{payables.length} registros</span>
+            <div className="flex items-center gap-2">
+              {selectedIds.size > 0 && (
+                <>
+                  <span className="text-xs text-gray-600 font-semibold">{selectedIds.size} selecionada(s)</span>
+                  <button
+                    type="button"
+                    disabled={reversing}
+                    onClick={handleBulkReverse}
+                    className="text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 hover:bg-amber-200 border border-amber-200 disabled:opacity-50"
+                    title="Remove as baixas em espécie das contas selecionadas"
+                  >
+                    {reversing ? "Estornando..." : "↩️ Estornar baixas em espécie"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="text-xs text-gray-500 hover:text-gray-800 px-2 py-1.5"
+                  >
+                    Limpar seleção
+                  </button>
+                </>
+              )}
+              <span className="text-xs text-gray-500 font-medium">
+                {isFiltered ? `${filteredPayables.length} de ${payables.length}` : payables.length} registros
+              </span>
+            </div>
           </div>
 
           {loading ? (
             <div className="p-12 text-center text-gray-400">Carregando contas a pagar...</div>
+          ) : payables.length > 0 && filteredPayables.length === 0 ? (
+            <div className="p-12 text-center text-gray-400">
+              <p className="mb-2 text-3xl">🔎</p>
+              <p className="font-medium text-gray-600">Nenhuma conta encontrada com esses filtros.</p>
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-3 text-xs font-bold text-primary hover:underline"
+              >
+                Limpar filtros
+              </button>
+            </div>
           ) : payables.length === 0 ? (
             <div className="p-12 text-center text-gray-400">
               <p className="mb-2 text-3xl">📭</p>
@@ -839,6 +1178,17 @@ export default function PayablesPage() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-gray-50/80 text-gray-500 text-xs font-semibold uppercase tracking-wider border-b border-gray-100">
                   <tr>
+                    <th className="py-3.5 pl-4 pr-0 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Selecionar todas"
+                        className="h-4 w-4 rounded border-gray-300 cursor-pointer"
+                        checked={filteredPayables.length > 0 && filteredPayables.every((p) => selectedIds.has(p.id))}
+                        onChange={(e) =>
+                          setSelectedIds(e.target.checked ? new Set(filteredPayables.map((p) => p.id)) : new Set())
+                        }
+                      />
+                    </th>
                     <th className="py-3.5 px-4">Vencimento</th>
                     <th className="py-3.5 px-4">Favorecido / Descrição</th>
                     <th className="py-3.5 px-4">Categoria / C. Custo</th>
@@ -849,8 +1199,10 @@ export default function PayablesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 text-gray-700">
-                  {payables.map((item) => {
-                    const linked = linkedTransactionsMap.get(item.id);
+                  {filteredPayables.map((item) => {
+                    const linkedList = linkedTransactionsMap.get(item.id) || [];
+                    const linked = linkedList[0];
+                    const bal = item.balance;
                     const categoryObj = categories.find((c) => c.id === item.category_id);
 
                     return (
@@ -860,6 +1212,16 @@ export default function PayablesPage() {
                           item.isOverdueFromPast ? "bg-amber-50/30" : ""
                         }`}
                       >
+                        <td className="py-3 pl-4 pr-0">
+                          <input
+                            type="checkbox"
+                            aria-label={`Selecionar ${item.supplier_name}`}
+                            className="h-4 w-4 rounded border-gray-300 cursor-pointer"
+                            checked={selectedIds.has(item.id)}
+                            onChange={() => toggleSelected(item.id)}
+                          />
+                        </td>
+
                         {/* Vencimento */}
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="font-medium text-gray-900">{formatDate(item.due_date)}</div>
@@ -926,9 +1288,20 @@ export default function PayablesPage() {
                         {/* Valor */}
                         <td className="py-3 px-4 text-right whitespace-nowrap font-medium text-gray-900">
                           {formatCurrency(item.amount)}
-                          {item.paid_amount > 0 && item.paid_amount !== item.amount && (
-                            <div className="text-[10px] text-emerald-600">
-                              Pago: {formatCurrency(item.paid_amount)}
+                          {item.status === "partial" && bal && (
+                            <div className="text-[10px] font-semibold">
+                              <span className="text-emerald-600">Pago {formatCurrency(bal.paid)}</span>
+                              <span className="text-gray-400"> · </span>
+                              <span className={item.isPastDue ? "text-rose-600" : "text-blue-700"}>
+                                falta {formatCurrency(bal.remaining)}
+                              </span>
+                            </div>
+                          )}
+                          {item.status === "paid" && bal && (bal.discount > 0 || bal.interest > 0) && (
+                            <div className="text-[10px] text-gray-500">
+                              {bal.discount > 0 && <>desconto {formatCurrency(bal.discount)}</>}
+                              {bal.discount > 0 && bal.interest > 0 && " · "}
+                              {bal.interest > 0 && <>juros {formatCurrency(bal.interest)}</>}
                             </div>
                           )}
                         </td>
@@ -940,8 +1313,12 @@ export default function PayablesPage() {
                               ✓ Pago
                             </span>
                           ) : item.status === "partial" ? (
-                            <span className="text-xs px-2.5 py-1 rounded-full font-semibold bg-blue-100 text-blue-800">
-                              Parcial
+                            <span
+                              className={`text-xs px-2.5 py-1 rounded-full font-semibold ${
+                                item.isPastDue ? "bg-rose-100 text-rose-800" : "bg-blue-100 text-blue-800"
+                              }`}
+                            >
+                              {item.isPastDue ? "Parcial · atrasado" : "Parcial"}
                             </span>
                           ) : item.status === "overdue" ? (
                             <span className="text-xs px-2.5 py-1 rounded-full font-semibold bg-rose-100 text-rose-800">
@@ -956,22 +1333,29 @@ export default function PayablesPage() {
 
                         {/* Vínculo Bancário */}
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {linked ? (
-                            <Link
-                              href={`/transactions?month=${linked.month_ref}&payable_id=${item.id}`}
-                              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100 transition-colors"
-                              title="Ver transação no extrato"
-                            >
-                              <span>🔗</span>
-                              <span>Extrato ({formatDate(linked.date)})</span>
-                            </Link>
-                          ) : item.is_manual_paid ? (
-                            <span className="text-[11px] text-gray-500 font-medium bg-gray-100 px-2 py-0.5 rounded">
-                              💵 Quitado em espécie
-                            </span>
-                          ) : (
-                            <span className="text-xs text-gray-400">Pendente no extrato</span>
-                          )}
+                          <div className="flex flex-col items-start gap-1">
+                            {linked && (
+                              <Link
+                                href={`/transactions?month=${linked.month_ref}&payable_id=${item.id}`}
+                                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold hover:bg-indigo-100 transition-colors"
+                                title="Ver transação no extrato"
+                              >
+                                <span>🔗</span>
+                                <span>Extrato ({formatDate(linked.date)})</span>
+                                {linkedList.length > 1 && (
+                                  <span className="text-[10px] bg-indigo-100 px-1 rounded">+{linkedList.length - 1}</span>
+                                )}
+                              </Link>
+                            )}
+                            {bal && bal.cash > 0 && (
+                              <span className="text-[11px] text-gray-600 font-medium bg-gray-100 px-2 py-0.5 rounded">
+                                💵 Espécie {formatCurrency(bal.cash)}
+                              </span>
+                            )}
+                            {!linked && !(bal && bal.cash > 0) && (
+                              <span className="text-xs text-gray-400">Pendente no extrato</span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Ações */}
@@ -1021,17 +1405,25 @@ export default function PayablesPage() {
                               </button>
                             )}
 
-                            {/* Quitar Manualmente (se ainda não estiver pago) */}
-                            {item.status !== "paid" && (
+                            {/* Pagamento em espécie (se ainda houver saldo) */}
+                            {item.status !== "paid" && item.status !== "cancelled" && (
                               <button
-                                onClick={() => {
-                                  setManualPayPayable(item);
-                                  setManualPayAmount(String(item.amount));
-                                }}
-                                className="text-xs text-emerald-700 hover:bg-emerald-50 px-2 py-1 rounded font-semibold transition-colors"
-                                title="Quitar fora do extrato (dinheiro / caixa)"
+                                onClick={() => openManualPayment(item)}
+                                className="text-xs text-emerald-700 hover:bg-emerald-50 px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap"
+                                title="Pagamento em dinheiro / caixa, fora do banco. Pagou pelo banco? Vincule pelo Extrato."
                               >
-                                Quitar
+                                💵 Pagar em espécie
+                              </button>
+                            )}
+
+                            {/* Histórico de pagamentos */}
+                            {(linkedList.length > 0 || (paymentsMap.get(item.id) || []).length > 0) && (
+                              <button
+                                onClick={() => setHistoryPayableId(item.id)}
+                                className="p-1.5 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-lg"
+                                title="Pagamentos desta conta (estornar / desvincular)"
+                              >
+                                🧾
                               </button>
                             )}
 
@@ -1474,8 +1866,8 @@ export default function PayablesPage() {
             {/* Header Fixo */}
             <div className="px-5 py-4 border-b border-gray-100 bg-white shrink-0 flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold text-gray-900">Quitação Manual</h3>
-                <p className="text-xs text-gray-500">Pagamento em espécie ou fora do extrato</p>
+                <h3 className="text-base font-bold text-gray-900">💵 Pagamento em Espécie</h3>
+                <p className="text-xs text-gray-500">Dinheiro, caixa ou outro pagamento fora do banco</p>
               </div>
               <button
                 type="button"
@@ -1488,6 +1880,24 @@ export default function PayablesPage() {
 
             {/* Corpo com Scroll */}
             <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain flex-1 space-y-3.5 text-sm">
+              <div className="text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 leading-relaxed">
+                <strong>Pagou pelo banco (Pix, boleto, TED)?</strong> Não use esta opção: vincule a conta à saída
+                no extrato, assim ela fica conciliada.{" "}
+                <Link
+                  href={`/transactions?month=${manualPayPayable.due_date.slice(0, 7)}`}
+                  className="font-bold underline hover:text-amber-700"
+                >
+                  Ir para o Extrato →
+                </Link>
+              </div>
+
+              {manualPayPayable.balance && manualPayPayable.balance.paid + manualPayPayable.balance.discount > 0 && (
+                <div className="text-xs text-gray-600 bg-gray-50 border border-gray-150 rounded-xl p-2.5">
+                  Já pago {formatCurrency(manualPayPayable.balance.paid)} de {formatCurrency(manualPayPayable.balance.due)} ·
+                  falta <strong>{formatCurrency(manualPayPayable.balance.remaining)}</strong>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">Favorecido</label>
                 <p className="font-semibold text-gray-800 bg-gray-50 p-2.5 rounded-xl border border-gray-150">{manualPayPayable.supplier_name}</p>
@@ -1528,12 +1938,133 @@ export default function PayablesPage() {
                 onClick={handleSaveManualPayment}
                 className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 sm:py-2 rounded-xl text-sm sm:text-xs font-semibold min-h-[44px] flex items-center justify-center transition-colors"
               >
-                Confirmar Quitação
+                Confirmar Pagamento em Espécie
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* MODAL DE HISTÓRICO DE PAGAMENTOS */}
+      {historyPayableId && (() => {
+        const item = payables.find((p) => p.id === historyPayableId);
+        if (!item) return null;
+        const trxs = linkedTransactionsMap.get(item.id) || [];
+        const pays = paymentsMap.get(item.id) || [];
+        const bal = item.balance;
+        type Row =
+          | { key: string; date: string; kind: "bank"; amount: number; label: string; trx: LinkedTrx }
+          | { key: string; date: string; kind: "pay"; amount: number; label: string; pay: PayablePayment };
+        const rows: Row[] = [
+          ...trxs.map((t) => ({
+            key: `t-${t.id}`,
+            date: t.date,
+            kind: "bank" as const,
+            amount: t.amount,
+            label: `Extrato: ${t.description}`,
+            trx: t,
+          })),
+          ...pays.map((pp) => ({
+            key: `p-${pp.id}`,
+            date: pp.paid_at,
+            kind: "pay" as const,
+            amount: Number(pp.amount),
+            label: PAYMENT_KIND_LABEL[pp.kind] + (pp.notes ? ` · ${pp.notes}` : ""),
+            pay: pp,
+          })),
+        ].sort((a, b) => a.date.localeCompare(b.date));
+
+        return (
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setHistoryPayableId(null); }}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden animate-in fade-in duration-150"
+          >
+            <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full max-h-[92dvh] sm:max-h-[85vh] flex flex-col shadow-2xl overflow-hidden border border-gray-150">
+              <div className="px-5 py-4 border-b border-gray-100 shrink-0 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-gray-900">🧾 Pagamentos da conta</h3>
+                  <p className="text-xs text-gray-500 truncate">
+                    {item.supplier_name} — {item.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryPayableId(null)}
+                  className="text-gray-400 hover:text-gray-600 p-2 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-gray-100 text-lg font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain flex-1 space-y-3 text-sm">
+                {bal && (
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="bg-gray-50 rounded-xl p-2">
+                      <div className="text-gray-500">Valor{bal.interest > 0 ? " + juros" : ""}</div>
+                      <div className="font-bold text-gray-900">{formatCurrency(bal.due)}</div>
+                    </div>
+                    <div className="bg-emerald-50 rounded-xl p-2">
+                      <div className="text-emerald-700">Pago{bal.discount > 0 ? " + desc." : ""}</div>
+                      <div className="font-bold text-emerald-700">{formatCurrency(bal.paid + bal.discount)}</div>
+                    </div>
+                    <div className="bg-blue-50 rounded-xl p-2">
+                      <div className="text-blue-700">Falta</div>
+                      <div className="font-bold text-blue-700">{formatCurrency(bal.remaining)}</div>
+                    </div>
+                  </div>
+                )}
+
+                <ul className="divide-y divide-gray-100 border border-gray-150 rounded-xl">
+                  {rows.length === 0 && <li className="p-4 text-center text-xs text-gray-400">Nenhum pagamento.</li>}
+                  {rows.map((r) => (
+                    <li key={r.key} className="p-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-gray-800 truncate">{r.label}</div>
+                        <div className="text-[11px] text-gray-500">{formatDate(r.date)}</div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-xs font-bold ${
+                            r.kind === "pay" && r.pay.kind === "interest"
+                              ? "text-amber-700"
+                              : r.kind === "pay" && r.pay.kind === "discount"
+                              ? "text-blue-700"
+                              : "text-emerald-700"
+                          }`}
+                        >
+                          {r.kind === "pay" && r.pay.kind === "interest" ? "+" : ""}
+                          {formatCurrency(r.amount)}
+                        </span>
+                        {r.kind === "bank" ? (
+                          <Link
+                            href={`/transactions?month=${r.trx.month_ref}&payable_id=${item.id}`}
+                            className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                            title="Para desfazer, desvincule a transação no Extrato"
+                          >
+                            Ver no extrato
+                          </Link>
+                        ) : r.pay.transaction_id ? (
+                          <span className="text-[10px] text-gray-400" title="Sai junto ao desvincular a transação no Extrato">
+                            via extrato
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleReversePayment(r.pay)}
+                            className="text-[11px] font-semibold text-rose-600 hover:bg-rose-50 px-2 py-1 rounded"
+                          >
+                            Estornar
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL DE PREVIEW DE COMPROVANTE */}
       {previewUrl && (

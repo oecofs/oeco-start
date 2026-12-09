@@ -14,6 +14,11 @@ import {
   HistoricalTransaction,
   SuggestionResult,
 } from "@/lib/categorizer";
+import {
+  PayablePayment,
+  computePayableBalance,
+  groupPaymentsByPayable,
+} from "@/lib/finance/payablePayments";
 
 type Category = {
   id: string;
@@ -48,6 +53,8 @@ type PayableMin = {
   amount: number;
   due_date: string;
   status: string;
+  paid_amount?: number | null;
+  is_manual_paid?: boolean | null;
   category_id: string | null;
   cost_center: string | null;
   installment_number?: number | null;
@@ -98,6 +105,17 @@ function TransactionsContent() {
   const [allPayables, setAllPayables] = useState<PayableMin[]>([]);
   const [linkingPayableTrx, setLinkingPayableTrx] = useState<Transaction | null>(null);
   const [linkingPayableSearch, setLinkingPayableSearch] = useState("");
+  const [payablePayments, setPayablePayments] = useState<PayablePayment[]>([]);
+  // Confirmação quando o valor da transação não bate com o saldo da conta
+  const [pendingPayLink, setPendingPayLink] = useState<{
+    trx: Transaction;
+    payable: PayableMin;
+    trxVal: number;
+    remaining: number;
+    diff: number; // trxVal - remaining (negativo = pagou a menos)
+    replacesCash: number; // baixa em espécie que será substituída
+  } | null>(null);
+  const [linkingBusy, setLinkingBusy] = useState(false);
 
   // Filtro de Status de Conciliação
   const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "reconciled">("all");
@@ -215,17 +233,31 @@ function TransactionsContent() {
       .eq("company_id", selectedCompany.id);
     setContractsList(cData || []);
 
-    // Busca todas as contas a pagar da empresa
-    const { data: payData } = await supabase
-      .from("payables")
-      .select("id, supplier_name, description, amount, due_date, status, category_id, cost_center, installment_number, total_installments, is_refundable_cost, legal_case_id, refund_status")
-      .eq("company_id", selectedCompany.id)
-      .eq("is_active", true)
-      .order("due_date", { ascending: true });
-    setAllPayables(payData || []);
+    await loadPayablesData();
 
     setLoading(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase, selectedMonth, selectedCompany]);
+
+  // Contas a pagar da empresa + baixas (espécie / desconto / juros)
+  async function loadPayablesData() {
+    if (!selectedCompany) return;
+    const [{ data: payData }, { data: ppData, error: ppErr }] = await Promise.all([
+      supabase
+        .from("payables")
+        .select("id, supplier_name, description, amount, due_date, status, paid_amount, is_manual_paid, category_id, cost_center, installment_number, total_installments, is_refundable_cost, legal_case_id, refund_status")
+        .eq("company_id", selectedCompany.id)
+        .eq("is_active", true)
+        .order("due_date", { ascending: true }),
+      supabase
+        .from("payable_payments")
+        .select("id, payable_id, kind, amount, paid_at, transaction_id, notes")
+        .eq("company_id", selectedCompany.id),
+    ]);
+    if (ppErr) console.error("Erro ao buscar baixas (rodou a migration 053?):", ppErr);
+    setAllPayables(payData || []);
+    setPayablePayments((ppData as PayablePayment[]) || []);
+  }
 
   useEffect(() => {
     fetchCategories();
@@ -688,99 +720,107 @@ function TransactionsContent() {
     );
   }
 
-  async function handleLinkPayable(transactionId: string, payableId: string) {
+  const paymentsByPayable = useMemo(() => groupPaymentsByPayable(payablePayments), [payablePayments]);
+
+  function getPayableBalance(p: PayableMin) {
+    return computePayableBalance(Number(p.amount), Number(p.paid_amount || 0), paymentsByPayable.get(p.id));
+  }
+
+  // Passo 1: escolheu a conta → confere se o valor bate com o saldo
+  function handleLinkPayable(transactionId: string, payableId: string) {
     const trx = transactions.find((t) => t.id === transactionId);
     if (!trx) return;
 
     const pay = allPayables.find((p) => p.id === payableId);
     if (!pay) return;
 
-    const trxVal = Math.abs(Number(trx.amount));
-    const newStatus = trxVal >= Number(pay.amount) ? "paid" : "partial";
+    const trxVal = Math.round(Math.abs(Number(trx.amount)) * 100) / 100;
+    const bal = getPayableBalance(pay);
+    // Conta quitada em espécie: a baixa manual será trocada por esta transação
+    const replacesCash = pay.status === "paid" && bal.cash > 0 ? bal.cash : 0;
+    const remaining = Math.round((bal.remaining + replacesCash) * 100) / 100;
+    const diff = Math.round((trxVal - remaining) * 100) / 100;
 
-    // 1. Atualiza a conta a pagar
-    const { error: payErr } = await supabase
-      .from("payables")
-      .update({
-        paid_amount: trxVal,
-        status: newStatus,
-        paid_at: trx.date,
-      })
-      .eq("id", payableId);
-
-    if (payErr) console.error("Erro ao atualizar conta a pagar:", payErr);
-
-    // 2. Atualiza a transação bancária
-    const updateData: any = {
-      payable_id: payableId,
-      is_reconciled: true,
-    };
-    if (pay.category_id) {
-      updateData.category_id = pay.category_id;
-    }
-    if (pay.cost_center) {
-      updateData.cost_center = pay.cost_center;
+    if (Math.abs(diff) < 0.01 && replacesCash === 0) {
+      void confirmLinkPayable({ trx, payable: pay, trxVal, remaining, diff: 0, replacesCash: 0 }, "exact");
+      return;
     }
 
-    if (pay.is_refundable_cost) {
-      updateData.is_refundable_cost = true;
-      updateData.legal_case_id = pay.legal_case_id || null;
-      updateData.refund_status = pay.refund_status || "pending";
+    setPendingPayLink({ trx, payable: pay, trxVal, remaining, diff, replacesCash });
+  }
+
+  // Passo 2: grava o vínculo (+ desconto/juros quando escolhido).
+  // O banco recalcula status / valor pago da conta (trigger da migration 053).
+  async function confirmLinkPayable(
+    link: NonNullable<typeof pendingPayLink>,
+    mode: "exact" | "keep_open" | "discount" | "interest"
+  ) {
+    const { trx, payable: pay } = link;
+    setLinkingBusy(true);
+    try {
+      // 1. Troca a baixa em espécie pela bancária
+      if (link.replacesCash > 0) {
+        const { error } = await supabase
+          .from("payable_payments")
+          .delete()
+          .eq("payable_id", pay.id)
+          .eq("kind", "cash");
+        if (error) throw error;
+      }
+
+      // 2. Vincula a transação
+      const updateData: any = {
+        payable_id: pay.id,
+        is_reconciled: true,
+      };
+      if (pay.category_id) updateData.category_id = pay.category_id;
+      if (pay.cost_center) updateData.cost_center = pay.cost_center;
+      if (pay.is_refundable_cost) {
+        updateData.is_refundable_cost = true;
+        updateData.legal_case_id = pay.legal_case_id || null;
+        updateData.refund_status = pay.refund_status || "pending";
+      }
+
+      const { error: trxErr } = await supabase
+        .from("transactions")
+        .update(updateData)
+        .eq("id", trx.id);
+      if (trxErr) throw trxErr;
+
+      setTransactions((prev) => prev.map((t) => (t.id === trx.id ? { ...t, ...updateData } : t)));
+
+      // 3. Ajuste da diferença, preso à transação (sai junto se desvincular)
+      const adjust = Math.abs(link.diff);
+      if ((mode === "discount" || mode === "interest") && adjust >= 0.01) {
+        const { error: adjErr } = await supabase.from("payable_payments").insert({
+          company_id: selectedCompany!.id,
+          payable_id: pay.id,
+          kind: mode,
+          amount: adjust,
+          paid_at: trx.date,
+          transaction_id: trx.id,
+          notes: mode === "discount" ? "Desconto na conciliação" : "Juros/multa na conciliação",
+        });
+        if (adjErr) throw adjErr;
+      }
+
+      setPendingPayLink(null);
+      setLinkingPayableTrx(null);
+    } catch (err: any) {
+      console.error("Erro ao vincular conta a pagar:", err);
+      alert(`Erro ao vincular: ${err.message || "tente novamente."}`);
+    } finally {
+      setLinkingBusy(false);
+      await loadPayablesData();
     }
-
-    const { error: trxErr } = await supabase
-      .from("transactions")
-      .update(updateData)
-      .eq("id", transactionId);
-
-    if (trxErr) console.error("Erro ao atualizar transação com payable_id:", trxErr);
-
-    setTransactions((prev) =>
-      prev.map((t) => (t.id === transactionId ? { ...t, ...updateData } : t))
-    );
-
-    setAllPayables((prev) =>
-      prev.map((p) =>
-        p.id === payableId
-          ? {
-              ...p,
-              paid_amount: trxVal,
-              status: newStatus,
-            }
-          : p
-      )
-    );
   }
 
   async function handleUnlinkPayable(transactionId: string) {
     const trx = transactions.find((t) => t.id === transactionId);
     if (!trx || !trx.payable_id) return;
 
-    const pay = allPayables.find((p) => p.id === trx.payable_id);
-    if (pay) {
-      await supabase
-        .from("payables")
-        .update({
-          paid_amount: 0,
-          status: "open",
-          paid_at: null,
-        })
-        .eq("id", pay.id);
-
-      setAllPayables((prev) =>
-        prev.map((p) =>
-          p.id === pay.id
-            ? {
-                ...p,
-                paid_amount: 0,
-                status: "open",
-              }
-            : p
-        )
-      );
-    }
-
-    await supabase
+    // O banco remove desconto/juros desta transação e recalcula a conta
+    const { error } = await supabase
       .from("transactions")
       .update({
         payable_id: null,
@@ -789,6 +829,11 @@ function TransactionsContent() {
         refund_status: null,
       })
       .eq("id", transactionId);
+
+    if (error) {
+      alert(`Erro ao desvincular: ${error.message}`);
+      return;
+    }
 
     setTransactions((prev) =>
       prev.map((t) =>
@@ -803,6 +848,7 @@ function TransactionsContent() {
           : t
       )
     );
+    await loadPayablesData();
   }
 
   async function handleSaveDescription(transactionId: string) {
@@ -882,17 +928,24 @@ function TransactionsContent() {
     });
   }, [openReceivables, contractsList, linkingSearch]);
 
+  // Em aberto/parciais + quitadas só em espécie (podem ser trocadas pelo extrato)
   const openPayables = useMemo(() => {
-    return allPayables.filter((p) => p.status !== "paid");
-  }, [allPayables]);
+    return allPayables.filter((p) => {
+      if (p.status === "cancelled") return false;
+      if (p.status !== "paid") return true;
+      const bal = getPayableBalance(p);
+      return bal.cash > 0 && bal.bank === 0;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allPayables, paymentsByPayable]);
 
   const filteredOpenPayables = useMemo(() => {
-    if (!linkingPayableSearch.trim()) return openPayables;
-    const term = linkingPayableSearch.toLowerCase();
-    return openPayables.filter((p) => {
-      const text = `${p.supplier_name} ${p.description}`.toLowerCase();
-      return text.includes(term);
-    });
+    const term = linkingPayableSearch.trim().toLowerCase();
+    const list = term
+      ? openPayables.filter((p) => `${p.supplier_name} ${p.description}`.toLowerCase().includes(term))
+      : openPayables;
+    // Quitadas em espécie vão para o fim da lista
+    return [...list].sort((a, b) => Number(a.status === "paid") - Number(b.status === "paid"));
   }, [openPayables, linkingPayableSearch]);
 
   function toggleAccount(accountId: string) {
@@ -2003,13 +2056,16 @@ function TransactionsContent() {
                         p.installment_number && p.total_installments
                           ? `Parc. ${p.installment_number}/${p.total_installments}`
                           : null;
+                      const bal = getPayableBalance(p);
+                      const isCashPaid = p.status === "paid";
+                      const hasPartial = !isCashPaid && bal.paid + bal.discount > 0;
 
                       return (
                         <div
                           key={p.id}
                           onClick={() => {
+                            if (linkingBusy) return;
                             handleLinkPayable(linkingPayableTrx.id, p.id);
-                            setLinkingPayableTrx(null);
                           }}
                           className="p-3 rounded-xl border border-gray-200 hover:border-rose-300 hover:bg-rose-50/40 cursor-pointer transition-all flex items-center justify-between gap-3 group"
                         >
@@ -2021,6 +2077,14 @@ function TransactionsContent() {
                               {installmentBadge && (
                                 <span className="px-1.5 py-0.5 bg-gray-100 text-gray-700 rounded font-bold text-[10px]">
                                   {installmentBadge}
+                                </span>
+                              )}
+                              {isCashPaid && (
+                                <span
+                                  className="px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded font-bold text-[10px] whitespace-nowrap"
+                                  title="Quitada em espécie. Ao vincular, a baixa manual é trocada por esta transação."
+                                >
+                                  💵 quitada em espécie
                                 </span>
                               )}
                             </div>
@@ -2035,8 +2099,13 @@ function TransactionsContent() {
                             <span className="text-xs font-extrabold text-gray-900 block">
                               {formatCurrency(Number(p.amount))}
                             </span>
+                            {hasPartial && (
+                              <span className="text-[10px] text-blue-700 font-bold block">
+                                Falta {formatCurrency(bal.remaining)}
+                              </span>
+                            )}
                             <span className="text-[10px] text-rose-600 font-bold group-hover:underline block mt-0.5">
-                              Dar Baixa →
+                              {isCashPaid ? "Trocar pelo extrato →" : "Dar Baixa →"}
                             </span>
                           </div>
                         </div>
@@ -2059,6 +2128,133 @@ function TransactionsContent() {
             </div>
           </div>
         )}
+
+        {/* ========================================================================= */}
+        {/* CONFIRMAÇÃO: VALOR DA TRANSAÇÃO DIFERENTE DO SALDO DA CONTA              */}
+        {/* ========================================================================= */}
+        {pendingPayLink && (() => {
+          const l = pendingPayLink;
+          const under = l.diff <= -0.01;
+          const over = l.diff >= 0.01;
+          const gap = Math.abs(l.diff);
+          return (
+            <div
+              onClick={(e) => { if (e.target === e.currentTarget && !linkingBusy) setPendingPayLink(null); }}
+              className="fixed inset-0 bg-black/50 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-xs animate-in fade-in duration-150"
+            >
+              <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-md w-full shadow-2xl border border-gray-150 overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-gray-100 bg-slate-50">
+                  <h3 className="text-base font-extrabold text-gray-900">
+                    {under ? "Pagamento menor que o saldo" : over ? "Pagamento maior que o saldo" : "Confirmar vínculo"}
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {l.payable.supplier_name} — {l.payable.description}
+                  </p>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-3 text-sm">
+                  <div className="bg-white border border-gray-200 rounded-xl p-3 text-xs space-y-1.5">
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Saldo da conta</span>
+                      <span className="font-bold text-gray-900">{formatCurrency(l.remaining)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Saída do extrato ({formatDate(l.trx.date)})</span>
+                      <span className="font-bold text-rose-600">{formatCurrency(l.trxVal)}</span>
+                    </div>
+                    {(under || over) && (
+                      <div className="flex justify-between border-t border-gray-100 pt-1.5">
+                        <span className="text-gray-500">{under ? "Faltam" : "Diferença a mais"}</span>
+                        <span className={`font-extrabold ${under ? "text-blue-700" : "text-amber-700"}`}>
+                          {formatCurrency(gap)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {l.replacesCash > 0 && (
+                    <div className="text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3">
+                      💵 Esta conta estava quitada em espécie ({formatCurrency(l.replacesCash)}). Ao vincular, a baixa
+                      manual será substituída por este pagamento do extrato.
+                    </div>
+                  )}
+
+                  {under && (
+                    <p className="text-xs text-gray-600">
+                      Escolha como tratar os {formatCurrency(gap)} que faltam:
+                    </p>
+                  )}
+                  {over && (
+                    <p className="text-xs text-gray-600">
+                      O pagamento foi {formatCurrency(gap)} acima do saldo. Normalmente é juros ou multa por atraso.
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-3.5 sm:p-4 bg-slate-50 border-t border-gray-100 flex flex-col gap-2">
+                  {under && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={linkingBusy}
+                        onClick={() => confirmLinkPayable(l, "keep_open")}
+                        className="w-full px-4 py-2.5 bg-primary text-white text-xs font-bold rounded-xl min-h-[44px] disabled:opacity-50"
+                      >
+                        Manter {formatCurrency(gap)} em aberto (parcial)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={linkingBusy}
+                        onClick={() => confirmLinkPayable(l, "discount")}
+                        className="w-full px-4 py-2.5 bg-white border border-gray-300 text-gray-800 text-xs font-bold rounded-xl min-h-[44px] hover:bg-gray-50 disabled:opacity-50"
+                      >
+                        Quitar com desconto de {formatCurrency(gap)}
+                      </button>
+                    </>
+                  )}
+                  {over && (
+                    <button
+                      type="button"
+                      disabled={linkingBusy}
+                      onClick={() => confirmLinkPayable(l, "interest")}
+                      className="w-full px-4 py-2.5 bg-primary text-white text-xs font-bold rounded-xl min-h-[44px] disabled:opacity-50"
+                    >
+                      Registrar {formatCurrency(gap)} como juros/multa
+                    </button>
+                  )}
+                  {over && (
+                    <button
+                      type="button"
+                      disabled={linkingBusy}
+                      onClick={() => confirmLinkPayable(l, "keep_open")}
+                      className="w-full px-4 py-2.5 bg-white border border-gray-300 text-gray-800 text-xs font-bold rounded-xl min-h-[44px] hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      Vincular sem registrar a diferença
+                    </button>
+                  )}
+                  {!under && !over && (
+                    <button
+                      type="button"
+                      disabled={linkingBusy}
+                      onClick={() => confirmLinkPayable(l, "exact")}
+                      className="w-full px-4 py-2.5 bg-primary text-white text-xs font-bold rounded-xl min-h-[44px] disabled:opacity-50"
+                    >
+                      Vincular ao extrato
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={linkingBusy}
+                    onClick={() => setPendingPayLink(null)}
+                    className="w-full px-4 py-2 text-gray-600 hover:bg-gray-100 text-xs font-medium rounded-xl min-h-[40px]"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </Navigation>
   );
