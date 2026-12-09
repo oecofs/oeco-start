@@ -105,6 +105,7 @@ export type EmitOutcome =
 const isDuplicate = (httpStatus: number, errors: SefinMessage[]) =>
   httpStatus === 409 || errors.some((e) => e.code === "E0014");
 const isSignatureError = (errors: SefinMessage[]) => errors.some((e) => e.code === "E0714");
+const isImNotAllowed = (errors: SefinMessage[]) => errors.some((e) => e.code === "E0120");
 
 /** Assina, transmite e interpreta o retorno. Nunca inventa número ou chave. */
 export async function transmitDps(ctx: EmitterContext, input: DpsInput): Promise<EmitOutcome> {
@@ -115,6 +116,14 @@ export async function transmitDps(ctx: EmitterContext, input: DpsInput): Promise
   // Alguns ambientes exigiram outro perfil de assinatura: tenta uma vez com o alternativo.
   if (isSignatureError(res.errors)) {
     profile = profile === "sha1" ? "sha256" : "sha1";
+    ({ id, xml } = signDps(ctx, input, profile));
+    res = await ctx.client.emit(xml);
+  }
+
+  // E0120: o município não tem dados complementares no CNC, então a IM não pode ir na DPS.
+  // A DPS recusada não fica registrada; reenvia a mesma DPS sem a IM.
+  if (isImNotAllowed(res.errors) && input.provider.municipalInscription) {
+    input = { ...input, provider: { ...input.provider, municipalInscription: null } };
     ({ id, xml } = signDps(ctx, input, profile));
     res = await ctx.client.emit(xml);
   }

@@ -373,7 +373,7 @@ export default function FiscalSettingsModal({
                 className="w-full text-xs text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
               />
               <span className="text-[10px] text-slate-400 block mt-0.5">
-                Número de cadastro na sua prefeitura local
+                Opcional. Se a prefeitura não usar a IM no sistema nacional, a nota é enviada sem ela automaticamente.
               </span>
             </div>
 
