@@ -7,11 +7,12 @@ import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
-import { ServiceTemplate, InvoiceCustomer, NfseInvoice, CompanyFiscalSettings } from "@/components/invoices/types";
-import EmitNfseDrawer from "@/components/invoices/EmitNfseDrawer";
+import { ServiceTemplate, InvoiceCustomer, NfseInvoice, CompanyFiscalSettings, mapInvoiceRow } from "@/components/invoices/types";
+import EmitNfseDrawer, { EmitInitialData } from "@/components/invoices/EmitNfseDrawer";
 import ManageTemplatesModal from "@/components/invoices/ManageTemplatesModal";
 import FiscalSettingsModal from "@/components/invoices/FiscalSettingsModal";
-import { generateDanfsePdf, downloadNfseXml } from "@/lib/fiscal/danfseGenerator";
+import CancelInvoiceModal from "@/components/invoices/CancelInvoiceModal";
+import { generateDanfsePdf, downloadNfseXml, nfsePublicConsultUrl } from "@/lib/fiscal/danfseGenerator";
 
 export default function InvoicesPage() {
   const supabase = createClient();
@@ -42,24 +43,18 @@ export default function InvoicesPage() {
     return [];
   });
 
-  // 2. Notas Fiscais isoladas por Empresa
-  const [invoices, setInvoices] = useState<NfseInvoice[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem(`oeco_nfse_invoices_${companyId}`);
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch {}
-      }
-    }
-    return [];
-  });
+  // 2. Notas Fiscais (fonte da verdade: banco de dados / Sefin Nacional)
+  const [invoices, setInvoices] = useState<NfseInvoice[]>([]);
+  const [busyInvoiceId, setBusyInvoiceId] = useState<string | null>(null);
+  const [invoiceToCancel, setInvoiceToCancel] = useState<NfseInvoice | null>(null);
 
   // 3. Clientes da Empresa
   const [customers, setCustomers] = useState<InvoiceCustomer[]>([]);
 
   // Modais e Gavetas
   const [isEmitDrawerOpen, setIsEmitDrawerOpen] = useState(false);
+  const [emitInitialData, setEmitInitialData] = useState<EmitInitialData | null>(null);
+  const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
   const [isFiscalSettingsModalOpen, setIsFiscalSettingsModalOpen] = useState(false);
   const [fiscalSettings, setFiscalSettings] = useState<CompanyFiscalSettings | null>(null);
@@ -69,9 +64,7 @@ export default function InvoicesPage() {
     if (typeof window !== "undefined") {
       const savedTemplates = localStorage.getItem(`oeco_nfse_templates_${companyId}`);
       setTemplates(savedTemplates ? JSON.parse(savedTemplates) : []);
-
-      const savedInvoices = localStorage.getItem(`oeco_nfse_invoices_${companyId}`);
-      setInvoices(savedInvoices ? JSON.parse(savedInvoices) : []);
+      setInvoices([]);
     }
   }, [companyId]);
 
@@ -81,12 +74,6 @@ export default function InvoicesPage() {
       localStorage.setItem(`oeco_nfse_templates_${companyId}`, JSON.stringify(templates));
     }
   }, [templates, companyId]);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem(`oeco_nfse_invoices_${companyId}`, JSON.stringify(invoices));
-    }
-  }, [invoices, companyId]);
 
   // Busca clientes reais cadastrados na empresa
   const fetchRealCustomers = useCallback(async () => {
@@ -109,8 +96,8 @@ export default function InvoicesPage() {
           number: d.number || "",
           complement: d.complement || "",
           neighborhood: d.neighborhood || "",
-          city: d.city || "São Paulo",
-          state: d.state || "SP",
+          city: d.city || "",
+          state: d.state || "",
           zip_code: d.zip_code || "",
         }));
         setCustomers(mapped);
@@ -121,6 +108,25 @@ export default function InvoicesPage() {
       console.error("Erro ao carregar clientes fiscais:", err);
     }
   }, [selectedCompany, supabase]);
+
+  const templatesRef = React.useRef<ServiceTemplate[]>(templates);
+  useEffect(() => {
+    templatesRef.current = templates;
+  }, [templates]);
+
+  const persistTemplate = useCallback(
+    async (tpl: ServiceTemplate): Promise<ServiceTemplate> => {
+      const res = await fetch("/api/invoices/templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...tpl, company_id: selectedCompany?.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.template) throw new Error(data.error || "Não foi possível salvar o modelo.");
+      return data.template;
+    },
+    [selectedCompany?.id]
+  );
 
   // Sincroniza dados com o backend/banco se disponível
   const fetchBackendData = useCallback(async () => {
@@ -134,16 +140,22 @@ export default function InvoicesPage() {
 
       if (tplRes && tplRes.ok) {
         const tplData = await tplRes.json();
-        if (tplData.templates && tplData.templates.length > 0) {
-          setTemplates(tplData.templates);
+        if (!tplData.pending_migration) {
+          const remote: ServiceTemplate[] = tplData.templates || [];
+          // Migra uma única vez os modelos que existiam só neste navegador
+          const localOnly = templatesRef.current.filter((t) => t.id.startsWith("tpl-"));
+          if (localOnly.length > 0) {
+            const migrated = await Promise.all(localOnly.map((t) => persistTemplate(t).catch(() => null)));
+            setTemplates([...remote, ...(migrated.filter(Boolean) as ServiceTemplate[])]);
+          } else {
+            setTemplates(remote);
+          }
         }
       }
 
       if (invRes && invRes.ok) {
         const invData = await invRes.json();
-        if (invData.invoices && invData.invoices.length > 0) {
-          setInvoices(invData.invoices);
-        }
+        setInvoices((invData.invoices || []).map(mapInvoiceRow));
       }
 
       if (certRes && certRes.ok) {
@@ -156,13 +168,69 @@ export default function InvoicesPage() {
   }, [selectedCompany?.id]);
 
   useEffect(() => {
-    fetchRealCustomers();
-    fetchBackendData();
+    setInitialLoadDone(false);
+    Promise.all([fetchRealCustomers(), fetchBackendData()]).finally(() => setInitialLoadDone(true));
   }, [fetchRealCustomers, fetchBackendData]);
 
-  // Atualização em tempo real dos dados do cliente (inclusive na tabela oficial do Supabase)
-  const handleUpdateCustomer = async (cust: InvoiceCustomer) => {
-    // 1. Atualiza estado em memória
+  // Vindo de Contas a Receber (/invoices?receivable=<id>): abre a emissão já preenchida
+  useEffect(() => {
+    if (!initialLoadDone || !selectedCompany?.id || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const receivableId = params.get("receivable");
+    if (!receivableId) return;
+
+    params.delete("receivable");
+    const qs = params.toString();
+    window.history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : ""));
+
+    (async () => {
+      const { data: rec, error } = await supabase
+        .from("receivables")
+        .select("id, client_name, customer_id, description, amount, due_date, month_ref, nf_status, nfse_invoice_id")
+        .eq("id", receivableId)
+        .eq("company_id", selectedCompany.id)
+        .maybeSingle();
+      if (error || !rec) {
+        alert("Conta a receber não encontrada nesta empresa.");
+        return;
+      }
+      if (rec.nfse_invoice_id && (rec.nf_status === "emitida" || rec.nf_status === "em_processamento")) {
+        alert(
+          rec.nf_status === "emitida"
+            ? "Esta conta a receber já tem uma NFS-e emitida. Ela aparece na lista de notas."
+            : "Esta conta a receber já tem uma NFS-e em processamento. Use o botão ⟳ na lista para consultar."
+        );
+        return;
+      }
+
+      // Modelo usado na última nota deste cliente
+      const lastForCustomer = invoices
+        .filter(
+          (inv) =>
+            inv.template_id &&
+            (rec.customer_id
+              ? inv.customer_id === rec.customer_id
+              : inv.customer_name?.toLowerCase() === String(rec.client_name || "").toLowerCase())
+        )
+        .sort((a, b) => String(b.issue_date || "").localeCompare(String(a.issue_date || "")))[0];
+
+      setEmitInitialData({
+        receivableId: rec.id,
+        customerId: rec.customer_id || undefined,
+        customerName: rec.client_name || undefined,
+        amount: Number(rec.amount) || undefined,
+        monthRef: rec.month_ref || String(rec.due_date || "").slice(0, 7) || undefined,
+        dueDate: rec.due_date || undefined,
+        description: rec.description || undefined,
+        preferredTemplateId: lastForCustomer?.template_id,
+      });
+      setIsEmitDrawerOpen(true);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialLoadDone, selectedCompany?.id]);
+
+  // Atualiza o cliente na tela; a gravação no banco acontece na rota de emissão (evita duplicidade)
+  const handleUpdateCustomer = (cust: InvoiceCustomer) => {
     setCustomers((prev) => {
       const exists = prev.some((c) => c.id === cust.id);
       if (exists) {
@@ -170,77 +238,72 @@ export default function InvoicesPage() {
       }
       return [cust, ...prev];
     });
+  };
 
-    // 2. Se houver conexão com Supabase e empresa ativa, persiste
-    if (selectedCompany?.id) {
-      try {
-        if (cust.id.startsWith("cust-")) {
-          // Novo cliente
-          await supabase.from("customers").insert({
-            company_id: selectedCompany.id,
-            name: cust.name,
-            document: cust.document,
-            email: cust.email,
-            phone: cust.phone,
-            is_active: true,
-          });
-        } else {
-          // Atualização de cliente existente
-          await supabase
-            .from("customers")
-            .update({
-              name: cust.name,
-              document: cust.document,
-              email: cust.email,
-              phone: cust.phone,
-            })
-            .eq("id", cust.id);
-        }
-      } catch (err) {
-        console.error("Erro ao salvar dados cadastrais do cliente:", err);
-      }
+  // Handlers de Modelos (persistidos por empresa no banco)
+  const handleSaveTemplate = async (newTpl: ServiceTemplate) => {
+    try {
+      const saved = await persistTemplate(newTpl);
+      setTemplates((prev) => {
+        const exists = prev.some((t) => t.id === newTpl.id);
+        if (exists) return prev.map((t) => (t.id === newTpl.id ? saved : t));
+        return [saved, ...prev];
+      });
+    } catch (err: any) {
+      alert(err.message);
     }
   };
 
-  // Handlers de Modelos
-  const handleSaveTemplate = (newTpl: ServiceTemplate) => {
-    setTemplates((prev) => {
-      const exists = prev.some((t) => t.id === newTpl.id);
-      if (exists) {
-        return prev.map((t) => (t.id === newTpl.id ? newTpl : t));
+  const handleDeleteTemplate = async (id: string) => {
+    if (!id.startsWith("tpl-") && selectedCompany?.id) {
+      const res = await fetch(`/api/invoices/templates?id=${id}&company_id=${selectedCompany.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "Não foi possível excluir o modelo.");
+        return;
       }
-      return [newTpl, ...prev];
-    });
-  };
-
-  const handleDeleteTemplate = (id: string) => {
+    }
     setTemplates((prev) => prev.filter((t) => t.id !== id));
   };
 
   const handleSaveNewTemplateFromDrawer = (tplData: Omit<ServiceTemplate, "id">) => {
-    const created: ServiceTemplate = {
-      ...tplData,
-      id: `tpl-${Date.now()}`,
-    };
-    handleSaveTemplate(created);
+    handleSaveTemplate({ ...tplData, id: `tpl-${Date.now()}` });
+  };
+
+  const upsertInvoice = (inv: NfseInvoice) => {
+    setInvoices((prev) => (prev.some((i) => i.id === inv.id) ? prev.map((i) => (i.id === inv.id ? inv : i)) : [inv, ...prev]));
   };
 
   // Handler de Sucesso na Emissão
   const handleInvoiceIssued = (newInvoice: NfseInvoice) => {
-    setInvoices((prev) => [newInvoice, ...prev]);
+    upsertInvoice(newInvoice);
+    fetchRealCustomers();
   };
 
-  // Handler de Cancelamento
-  const handleCancelInvoice = (invoiceId: string) => {
-    if (confirm("Tem certeza que deseja solicitar o cancelamento desta NFS-e junto à prefeitura?")) {
-      setInvoices((prev) =>
-        prev.map((inv) =>
-          inv.id === invoiceId
-            ? { ...inv, status: "cancelled", status_message: "Cancelada a pedido do emitente" }
-            : inv
-        )
-      );
+  // Consulta a Sefin Nacional (notas em processamento ou para atualizar o XML)
+  const handleSyncInvoice = async (inv: NfseInvoice) => {
+    setBusyInvoiceId(inv.id);
+    try {
+      const res = await fetch(`/api/invoices/${inv.id}/sync`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Falha ao consultar a Sefin Nacional.");
+      upsertInvoice({ ...mapInvoiceRow(data.invoice), has_xml: Boolean(data.invoice.access_key) });
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setBusyInvoiceId(null);
     }
+  };
+
+  const handleDownloadDanfse = (inv: NfseInvoice) => {
+    generateDanfsePdf({
+      invoice: inv,
+      companyName: selectedCompany?.name || "Empresa",
+      companyCnpj: fiscalSettings?.cnpj || selectedCompany?.cnpj || "—",
+      companyAddress: [fiscalSettings?.city_name, fiscalSettings?.city_state].filter(Boolean).join(" - ") || "—",
+      companyMunicipalInscription: fiscalSettings?.municipal_inscription || "Não informada",
+      isTestEnvironment: (inv.environment || fiscalSettings?.environment) !== "production",
+    });
   };
 
   // Filtragem de Notas
@@ -354,7 +417,10 @@ export default function InvoicesPage() {
 
             <button
               type="button"
-              onClick={() => setIsEmitDrawerOpen(true)}
+              onClick={() => {
+                setEmitInitialData(null);
+                setIsEmitDrawerOpen(true);
+              }}
               className="px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-slate-950 text-xs font-black transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
             >
               <span>+</span> Emitir NFS-e
@@ -516,7 +582,7 @@ export default function InvoicesPage() {
                           </span>
                         )}
                         {inv.status === "rejected" && (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                          <span title={inv.status_message} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
                             Rejeitada
                           </span>
                         )}
@@ -528,7 +594,14 @@ export default function InvoicesPage() {
                       </td>
 
                       <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
-                        {inv.number ? `Nº ${inv.number}/${inv.series || "E"}` : "Em emissão..."}
+                        {inv.number
+                          ? `Nº ${inv.number}`
+                          : inv.status === "rejected"
+                          ? "—"
+                          : "Em emissão..."}
+                        {inv.provider === "nacional" && inv.environment !== "production" && (
+                          <span className="block text-[9px] font-bold uppercase text-amber-600">Teste</span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
@@ -562,15 +635,8 @@ export default function InvoicesPage() {
                         <div className="flex items-center justify-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              generateDanfsePdf({
-                                invoice: inv,
-                                companyName: selectedCompany?.name || "Sua Empresa Ltda",
-                                companyCnpj: selectedCompany?.cnpj || "00.000.000/0001-91",
-                                companyMunicipalInscription: fiscalSettings?.municipal_inscription || "Isento",
-                                isTestEnvironment: fiscalSettings?.environment !== "production",
-                              });
-                            }}
+                            disabled={inv.status !== "authorized" && inv.status !== "cancelled"}
+                            onClick={() => handleDownloadDanfse(inv)}
                             title="Visualizar / Baixar DANFSE em PDF"
                             className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 flex items-center justify-center text-xs transition-all cursor-pointer"
                           >
@@ -579,9 +645,8 @@ export default function InvoicesPage() {
 
                           <button
                             type="button"
-                            onClick={() => {
-                              downloadNfseXml(inv, selectedCompany?.name || "Sua Empresa");
-                            }}
+                            disabled={!inv.access_key}
+                            onClick={() => downloadNfseXml(inv)}
                             title="Baixar arquivo XML"
                             className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 flex items-center justify-center text-xs transition-all cursor-pointer"
                           >
@@ -592,7 +657,7 @@ export default function InvoicesPage() {
                             type="button"
                             onClick={() => {
                               const msg = encodeURIComponent(
-                                `Olá ${inv.customer_name}! Segue sua Nota Fiscal nº ${inv.number} no valor de R$ ${inv.amount.toFixed(2)}. Acesse o DANFSE no link: ${inv.danfse_url}`
+                                `Olá ${inv.customer_name}! Segue sua Nota Fiscal nº ${inv.number} no valor de R$ ${inv.amount.toFixed(2)}.${inv.access_key ? ` Confira em: ${nfsePublicConsultUrl(inv.access_key)}` : ""}`
                               );
                               window.open(`https://wa.me/?text=${msg}`, "_blank");
                             }}
@@ -602,10 +667,22 @@ export default function InvoicesPage() {
                             💬
                           </button>
 
-                          {inv.status === "authorized" && (
+                          {inv.status === "processing" && inv.provider === "nacional" && (
                             <button
                               type="button"
-                              onClick={() => handleCancelInvoice(inv.id)}
+                              disabled={busyInvoiceId === inv.id}
+                              onClick={() => handleSyncInvoice(inv)}
+                              title="Consultar o resultado na Sefin Nacional"
+                              className="w-7 h-7 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 flex items-center justify-center text-xs transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              {busyInvoiceId === inv.id ? "…" : "⟳"}
+                            </button>
+                          )}
+
+                          {inv.status === "authorized" && inv.access_key && (
+                            <button
+                              type="button"
+                              onClick={() => setInvoiceToCancel(inv)}
                               title="Solicitar cancelamento da NFS-e"
                               className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-rose-50 text-rose-600 flex items-center justify-center text-xs transition-all cursor-pointer"
                             >
@@ -627,13 +704,29 @@ export default function InvoicesPage() {
       {/* GAVETA DE EMISSÃO RÁPIDA */}
       <EmitNfseDrawer
         isOpen={isEmitDrawerOpen}
-        onClose={() => setIsEmitDrawerOpen(false)}
+        onClose={() => {
+          setIsEmitDrawerOpen(false);
+          setEmitInitialData(null);
+        }}
+        initialData={emitInitialData}
         templates={templates}
         customers={customers}
         companyId={selectedCompany?.id}
         onSuccess={handleInvoiceIssued}
         onSaveNewTemplate={handleSaveNewTemplateFromDrawer}
         onUpdateCustomer={handleUpdateCustomer}
+        onDownloadDanfse={handleDownloadDanfse}
+        onDownloadXml={(inv) => downloadNfseXml(inv)}
+      />
+
+      {/* CANCELAMENTO (evento e101101 na Sefin Nacional) */}
+      <CancelInvoiceModal
+        invoice={invoiceToCancel}
+        onClose={() => setInvoiceToCancel(null)}
+        onCancelled={(row) => {
+          upsertInvoice(mapInvoiceRow(row));
+          setInvoiceToCancel(null);
+        }}
       />
 
       {/* MODAL DE GESTÃO DE MODELOS */}

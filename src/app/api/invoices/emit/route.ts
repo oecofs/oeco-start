@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { transmitNfseToSpedy, SpedyNfsePayload } from "@/lib/fiscal/spedyService";
+import { buildDpsId, DpsInput, toNationalTaxCode, validateDpsInput } from "@/lib/fiscal/nfseNacional/dps";
+import { resolveIbgeByCep, resolveIbgeByName } from "@/lib/fiscal/nfseNacional/ibge";
+import { loadEmitterContext, NfseError, parseNfseXml, transmitDps } from "@/lib/fiscal/nfseNacional/service";
+import { CertificateError } from "@/lib/fiscal/nfseNacional/certificate";
+import { findNbs, findService, loadNfseCatalog, servicesForLc116 } from "@/lib/fiscal/nfseCatalog";
+
+export const runtime = "nodejs";
+export const maxDuration = 90;
 
 export async function POST(req: NextRequest) {
   try {
@@ -29,236 +36,292 @@ export async function POST(req: NextRequest) {
     if (!company_id) {
       return NextResponse.json({ error: "O ID da empresa é obrigatório." }, { status: 400 });
     }
-
     if (!customer_data?.name || !customer_data?.document) {
-      return NextResponse.json(
-        { error: "Razão Social / Nome e CPF/CNPJ do tomador são obrigatórios." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Razão Social / Nome e CPF/CNPJ do tomador são obrigatórios." }, { status: 400 });
     }
-
-    if (!service_data?.amount || service_data.amount <= 0) {
+    const amount = Number(service_data?.amount);
+    if (!(amount > 0)) {
       return NextResponse.json({ error: "O valor do serviço deve ser maior que zero." }, { status: 400 });
     }
-
     if (!service_data?.description?.trim()) {
       return NextResponse.json({ error: "A discriminação do serviço não pode ficar em branco." }, { status: 400 });
     }
 
-    // 1. Atualiza ou insere cliente se solicitado
-    let finalCustomerId = customer_id || null;
-    if (save_customer && customer_data.name) {
-      const cleanDoc = (customer_data.document || "").replace(/\D/g, "");
+    // 1. Emitente: configurações + certificado A1
+    const ctx = await loadEmitterContext(supabase, company_id);
+    const settings = ctx.settings;
+    const regime = settings.tax_regime === "mei" ? "mei" : "simples_nacional";
+
+    // 2. Tomador: município (IBGE) pelo CEP, com fallback pelo nome da cidade
+    const zip = (customer_data.zip_code || "").replace(/\D/g, "");
+    let takerIbge: string | null = null;
+    let takerCity = customer_data.city?.trim() || "";
+    let takerState = (customer_data.state || "").trim().toUpperCase();
+    if (zip.length === 8) {
+      const viaCep = await resolveIbgeByCep(zip);
+      if (viaCep) {
+        takerIbge = viaCep.ibge;
+        takerCity = takerCity || viaCep.city;
+        takerState = takerState || viaCep.uf;
+      }
+    }
+    if (!takerIbge && zip.length === 8) takerIbge = await resolveIbgeByName(takerCity, takerState);
+
+    // 3. Local da prestação
+    let locationIbge: string | null = settings.city_ibge_code || null;
+    if (service_location?.service_location_type === "other_city") {
+      locationIbge =
+        (service_location.service_location_ibge || "").replace(/\D/g, "") ||
+        (await resolveIbgeByName(service_location.service_location_city, service_location.service_location_state));
+    }
+
+    const issRetained = Boolean(service_data.iss_retained);
+    const issRate = Number(service_data.iss_rate || 0);
+    const lc116 = service_data.service_code_lc116 || "17.01";
+    const nationalTaxCode = toNationalTaxCode(lc116, service_data.national_tax_code);
+
+    // Confere o código na Lista de Serviços Nacional oficial antes de assinar e enviar
+    const catalog = await loadNfseCatalog();
+    if (!findService(catalog, nationalTaxCode)) {
+      const options = servicesForLc116(catalog, lc116);
+      return NextResponse.json(
+        {
+          error:
+            options.length > 1
+              ? `O item ${lc116} da LC 116 tem ${options.length} opções na lista nacional. Escolha a correta no modelo de serviço.`
+              : `O código de tributação ${nationalTaxCode} não existe na Lista de Serviços Nacional. Revise o modelo de serviço.`,
+        },
+        { status: 400 }
+      );
+    }
+    if (service_data.nbs_code && !findNbs(catalog, String(service_data.nbs_code).replace(/\D/g, ""))) {
+      return NextResponse.json({ error: "O código NBS do modelo não existe na lista oficial. Revise o modelo." }, { status: 400 });
+    }
+
+    const competenceDate = service_data.competence_date || new Date().toISOString().slice(0, 10);
+
+    const dpsInput: DpsInput = {
+      tpAmb: ctx.config.tpAmb,
+      layout: ctx.config.layout,
+      series: settings.dps_series || "1",
+      number: 1, // substituído pelo número reservado após a validação
+      emittedAt: new Date(Date.now() - 60_000), // margem contra relógio adiantado (dhEmi no futuro é rejeitado)
+      competenceDate,
+      provider: {
+        cnpj: ctx.cnpj,
+        municipalInscription: settings.municipal_inscription,
+        cityIbge: settings.city_ibge_code || "",
+        regime,
+        simplesNacionalRate: settings.simples_nacional_rate,
+      },
+      taker: {
+        document: customer_data.document,
+        name: customer_data.name,
+        email: customer_data.email,
+        phone: customer_data.phone,
+        address:
+          zip.length === 8
+            ? {
+                cityIbge: takerIbge || "",
+                zipCode: zip,
+                street: customer_data.street || "",
+                number: customer_data.number || "S/N",
+                complement: customer_data.complement,
+                district: customer_data.neighborhood || "",
+              }
+            : null,
+      },
+      service: {
+        locationIbge: locationIbge || "",
+        nationalTaxCode,
+        municipalTaxCode: service_data.municipal_service_code,
+        description: service_data.description,
+        nbsCode: service_data.nbs_code,
+      },
+      values: { amount, issRetained, issRate },
+      // Grupo IBS/CBS: obrigatório para Simples/MEI só em 2027. Liga com NFSE_ENVIAR_IBSCBS=true.
+      // CST = 3 primeiros dígitos do cClassTrib.
+      ibscbs:
+        process.env.NFSE_ENVIAR_IBSCBS === "true" &&
+        /^\d{6}$/.test(service_data.ibscbs_operation_code || "") &&
+        /^\d{6}$/.test(service_data.ibscbs_class_code || "")
+          ? {
+              operationCode: service_data.ibscbs_operation_code,
+              cst: service_data.ibscbs_class_code.slice(0, 3),
+              classCode: service_data.ibscbs_class_code,
+            }
+          : null,
+    };
+
+    const validation = validateDpsInput(dpsInput);
+    if (validation.length > 0) {
+      return NextResponse.json({ error: validation.join(" "), validation_errors: validation }, { status: 400 });
+    }
+
+    // 4. Salva/atualiza o cliente
+    let finalCustomerId = customer_id && !String(customer_id).startsWith("cust-") ? customer_id : null;
+    if (save_customer) {
       const customerPayload = {
         company_id,
         name: customer_data.name.trim(),
-        document: cleanDoc || customer_data.document,
+        document: customer_data.document.replace(/\D/g, ""),
         email: customer_data.email?.trim() || null,
         phone: customer_data.phone?.trim() || null,
         street: customer_data.street?.trim() || null,
         number: customer_data.number?.trim() || null,
         complement: customer_data.complement?.trim() || null,
         neighborhood: customer_data.neighborhood?.trim() || null,
-        city: customer_data.city?.trim() || null,
-        state: customer_data.state?.trim()?.toUpperCase() || null,
-        zip_code: customer_data.zip_code?.trim() || null,
+        city: takerCity || null,
+        state: takerState || null,
+        zip_code: zip || null,
         updated_at: new Date().toISOString(),
       };
-
-      if (customer_id && !customer_id.startsWith("cust-")) {
-        const { error: updErr } = await supabase
-          .from("customers")
-          .update(customerPayload)
-          .eq("id", customer_id)
-          .eq("company_id", company_id);
-
-        if (!updErr) finalCustomerId = customer_id;
+      if (finalCustomerId) {
+        await supabase.from("customers").update(customerPayload).eq("id", finalCustomerId).eq("company_id", company_id);
       } else {
-        const { data: newCust, error: insErr } = await supabase
-          .from("customers")
-          .insert(customerPayload)
-          .select("id")
-          .single();
-
-        if (!insErr && newCust) finalCustomerId = newCust.id;
+        const { data: newCust } = await supabase.from("customers").insert(customerPayload).select("id").single();
+        if (newCust) finalCustomerId = newCust.id;
       }
     }
 
-    // 2. Busca configurações fiscais específicas da empresa (se houver chave de API personalizada)
-    const { data: fiscalSettings } = await supabase
-      .from("company_fiscal_settings")
-      .select("*")
-      .eq("company_id", company_id)
-      .single();
-
-    const customApiKey = fiscalSettings?.spedy_api_key || undefined;
-
-    // 3. Cria registro preliminar da NFS-e no banco de dados
-    const invoiceRecord = {
-      company_id,
-      customer_id: finalCustomerId,
-      template_id: template_id || null,
-      receivable_id: receivable_id || null,
-      customer_name: customer_data.name.trim(),
-      customer_document: customer_data.document.trim(),
-      customer_email: customer_data.email?.trim() || null,
-      customer_phone: customer_data.phone?.trim() || null,
-      customer_city: customer_data.city?.trim() || "São Paulo",
-      customer_state: customer_data.state?.trim() || "SP",
-      customer_address: {
-        street: customer_data.street || "",
-        number: customer_data.number || "",
-        complement: customer_data.complement || "",
-        neighborhood: customer_data.neighborhood || "",
-        zip_code: customer_data.zip_code || "",
-      },
-      competence_date: service_data.competence_date || new Date().toISOString().split("T")[0],
-      amount: Number(service_data.amount),
-      cnae: service_data.cnae || "7020-4/00",
-      service_code_lc116: service_data.service_code_lc116 || "17.01",
-      municipal_service_code: service_data.municipal_service_code || null,
-      service_description: service_data.description.trim(),
-      service_location_type: service_location?.service_location_type || "own_city",
-      service_location_city: service_location?.service_location_city || null,
-      service_location_state: service_location?.service_location_state || null,
-      service_location_ibge: service_location?.service_location_ibge || null,
-      iss_rate: Number(service_data.iss_rate || 2.0),
-      iss_amount: (Number(service_data.amount) * Number(service_data.iss_rate || 2.0)) / 100,
-      iss_retained: Boolean(service_data.iss_retained),
-      tax_regime: service_data.tax_regime || "simples_nacional",
-      status: "processing",
-      status_message: "Transmitindo para processamento no Spedy / Prefeitura...",
-    };
-
-    let createdInvoice = null;
-    const { data: dbData, error: dbError } = await supabase
-      .from("nfse_invoices")
-      .insert(invoiceRecord)
-      .select("*")
-      .single();
-
-    if (!dbError && dbData) {
-      createdInvoice = dbData;
-    } else {
-      // Se a tabela ainda não foi criada no banco remoto, prossegue com objeto transitório para teste
-      createdInvoice = {
-        id: `inv-${Date.now()}`,
-        ...invoiceRecord,
-      };
+    // 5. Reserva o número da DPS (atômico; nunca reutilizado)
+    const { data: reserved, error: reserveErr } = await supabase.rpc("nfse_reserve_dps_number", {
+      p_company_id: company_id,
+    });
+    const reservedRow = Array.isArray(reserved) ? reserved[0] : reserved;
+    if (reserveErr || !reservedRow?.number) {
+      return NextResponse.json(
+        { error: `Não foi possível reservar o número da DPS: ${reserveErr?.message || "configuração fiscal ausente"}.` },
+        { status: 500 }
+      );
     }
+    dpsInput.series = String(reservedRow.series || dpsInput.series);
+    dpsInput.number = Number(reservedRow.number);
 
-    // 4. Monta o Payload para a API do Spedy
-    const cleanDoc = customer_data.document.replace(/\D/g, "");
-    const cleanZip = (customer_data.zip_code || "01001000").replace(/\D/g, "");
+    // 6. Registro local antes do envio (permite reconciliar se a resposta se perder)
+    const dpsId = buildDpsId(dpsInput.provider.cityIbge, ctx.cnpj, dpsInput.series, dpsInput.number);
+    const issAmount = issRetained || regime === "simples_nacional" ? (amount * issRate) / 100 : 0;
 
-    const spedyPayload: SpedyNfsePayload = {
-      integrationId: createdInvoice.id,
-      effectiveDate: `${createdInvoice.competence_date}T12:00:00Z`,
-      description: createdInvoice.service_description,
-      federalServiceCode: createdInvoice.service_code_lc116,
-      cnaeCode: createdInvoice.cnae.replace(/\D/g, ""),
-      cityServiceCode: createdInvoice.municipal_service_code || undefined,
-      serviceLocationCityCode:
-        createdInvoice.service_location_type === "other_city"
-          ? createdInvoice.service_location_ibge || undefined
-          : undefined,
-      receiver: {
-        name: createdInvoice.customer_name,
-        federalTaxNumber: cleanDoc,
-        email: createdInvoice.customer_email || undefined,
-        phone: createdInvoice.customer_phone?.replace(/\D/g, "") || undefined,
-        address: {
-          street: customer_data.street || "Logradouro",
-          number: customer_data.number || "S/N",
-          complement: customer_data.complement || undefined,
-          district: customer_data.neighborhood || "Centro",
-          postalCode: cleanZip,
-          city: {
-            name: createdInvoice.customer_city,
-            state: createdInvoice.customer_state,
-          },
+    const { data: created, error: insertErr } = await supabase
+      .from("nfse_invoices")
+      .insert({
+        company_id,
+        customer_id: finalCustomerId,
+        template_id: template_id && !String(template_id).startsWith("tpl-") ? template_id : null,
+        receivable_id: receivable_id || null,
+        provider: "nacional",
+        environment: ctx.environment,
+        dps_id: dpsId,
+        dps_series: dpsInput.series,
+        dps_number: dpsInput.number,
+        series: dpsInput.series,
+        customer_name: customer_data.name.trim(),
+        customer_document: customer_data.document.trim(),
+        customer_email: customer_data.email?.trim() || null,
+        customer_phone: customer_data.phone?.trim() || null,
+        customer_city: takerCity || "Não informado",
+        customer_state: takerState || "--",
+        customer_address: {
+          street: customer_data.street || "",
+          number: customer_data.number || "",
+          complement: customer_data.complement || "",
+          neighborhood: customer_data.neighborhood || "",
+          zip_code: zip,
+          ibge: takerIbge || "",
         },
-      },
-      total: {
-        invoiceAmount: createdInvoice.amount,
-        issRate: createdInvoice.iss_rate,
-        issWithheld: createdInvoice.iss_retained,
-        issAmount: createdInvoice.iss_amount,
-      },
-    };
-
-    // 5. Transmissão para a Spedy API (conforme ambiente da empresa: Sandbox ou Produção)
-    const targetEnvironment = fiscalSettings?.environment || undefined;
-    const spedyRes = await transmitNfseToSpedy(spedyPayload, customApiKey, targetEnvironment);
-
-    // 6. Atualiza o registro no banco com o retorno da Spedy
-    let finalStatus: "authorized" | "processing" | "rejected" = "processing";
-    let statusMessage = "Em processamento na prefeitura.";
-    let danfseUrl = spedyRes.danfseUrl || undefined;
-    let xmlUrl = spedyRes.xmlUrl || undefined;
-    let number = spedyRes.number || undefined;
-    let verificationCode = spedyRes.verificationCode || undefined;
-
-    if (spedyRes.status === "authorized") {
-      finalStatus = "authorized";
-      statusMessage = "Nota fiscal autorizada com sucesso.";
-    } else if (spedyRes.status === "rejected" || spedyRes.status === "error") {
-      finalStatus = "rejected";
-      statusMessage =
-        spedyRes.messages?.map((m) => m.message).join("; ") || "Nota rejeitada pelo provedor fiscal.";
-    } else {
-      finalStatus = "processing";
-      statusMessage = "Nota recebida pelo Spedy e aguardando processamento da prefeitura.";
-    }
-
-    const { data: updatedInvoice } = await supabase
-      .from("nfse_invoices")
-      .update({
-        spedy_id: spedyRes.id || null,
-        spedy_protocol: spedyRes.protocol || null,
-        status: finalStatus,
-        status_message: statusMessage,
-        number,
-        verification_code: verificationCode,
-        danfse_url: danfseUrl,
-        xml_url: xmlUrl,
-        raw_response: spedyRes.raw || null,
-        updated_at: new Date().toISOString(),
+        competence_date: competenceDate,
+        amount,
+        cnae: service_data.cnae || "",
+        service_code_lc116: lc116,
+        national_tax_code: nationalTaxCode,
+        nbs_code: service_data.nbs_code || null,
+        municipal_service_code: service_data.municipal_service_code || null,
+        service_description: service_data.description.trim(),
+        service_location_type: service_location?.service_location_type || "own_city",
+        service_location_city: service_location?.service_location_city || settings.city_name || null,
+        service_location_state: service_location?.service_location_state || settings.city_state || null,
+        service_location_ibge: locationIbge,
+        iss_rate: issRate,
+        iss_amount: Math.round(issAmount * 100) / 100,
+        iss_retained: issRetained,
+        tax_regime: regime,
+        status: "processing",
+        status_message: "Transmitindo DPS para a Sefin Nacional...",
       })
-      .eq("id", createdInvoice.id)
       .select("*")
       .single();
 
-    // 7. Se vinculado a um recebível, atualiza status
-    if (receivable_id) {
+    if (insertErr || !created) {
+      return NextResponse.json(
+        { error: `Não foi possível registrar a nota antes do envio: ${insertErr?.message || "erro desconhecido"}.` },
+        { status: 500 }
+      );
+    }
+
+    // 7. Assina e transmite
+    const outcome = await transmitDps(ctx, dpsInput);
+
+    const update: Record<string, any> = {
+      dps_xml: outcome.dpsXml,
+      raw_response: outcome.raw || null,
+      updated_at: new Date().toISOString(),
+    };
+    if (outcome.status === "authorized") {
+      const parsed = parseNfseXml(outcome.nfseXml);
+      Object.assign(update, {
+        status: "authorized",
+        status_message:
+          outcome.alerts.length > 0
+            ? `Autorizada com alertas: ${outcome.alerts.map((a) => a.description).join("; ")}`
+            : "NFS-e autorizada pela Sefin Nacional.",
+        access_key: outcome.accessKey,
+        nfse_xml: outcome.nfseXml || null,
+        number: parsed.number || null,
+        verification_code: parsed.verificationCode || null,
+        issue_date: parsed.processedAt || new Date().toISOString(),
+      });
+    } else {
+      Object.assign(update, { status: outcome.status, status_message: outcome.message });
+    }
+
+    const { data: updated } = await supabase
+      .from("nfse_invoices")
+      .update(update)
+      .eq("id", created.id)
+      .select("*, template:service_templates(name)")
+      .single();
+
+    if (receivable_id && outcome.status !== "rejected") {
       await supabase
         .from("receivables")
         .update({
-          nfse_invoice_id: createdInvoice.id,
-          nf_status: finalStatus === "authorized" ? "emitida" : "em_processamento",
+          nfse_invoice_id: created.id,
+          nf_status: outcome.status === "authorized" ? "emitida" : "em_processamento",
         })
         .eq("id", receivable_id)
         .eq("company_id", company_id);
+      // Número da NFS-e na conta a receber (coluna usada na listagem)
+      if (outcome.status === "authorized" && update.number) {
+        await supabase
+          .from("receivables")
+          .update({ nf_number: String(update.number) })
+          .eq("id", receivable_id)
+          .eq("company_id", company_id);
+      }
     }
 
-    return NextResponse.json({
-      success: true,
-      invoice: updatedInvoice || {
-        ...createdInvoice,
-        spedy_id: spedyRes.id || null,
-        status: finalStatus,
-        status_message: statusMessage,
-        number: number || `000${Math.floor(100 + Math.random() * 900)}`,
-        verification_code: verificationCode || "AUT-SPEDY",
-        danfse_url: danfseUrl || `https://stage-app.spedy.com.br/danfse/0001`,
-        xml_url: xmlUrl || `https://stage-app.spedy.com.br/xml/0001`,
-      },
-      spedy: spedyRes,
-    });
+    const invoice = updated || { ...created, ...update };
+    if (outcome.status === "rejected") {
+      return NextResponse.json({ success: false, error: outcome.message, invoice }, { status: 422 });
+    }
+    return NextResponse.json({ success: true, invoice });
   } catch (error: any) {
-    return NextResponse.json(
-      { error: error.message || "Erro inesperado ao emitir nota fiscal." },
-      { status: 500 }
-    );
+    if (error instanceof NfseError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof CertificateError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    return NextResponse.json({ error: error.message || "Erro inesperado ao emitir nota fiscal." }, { status: 500 });
   }
 }
