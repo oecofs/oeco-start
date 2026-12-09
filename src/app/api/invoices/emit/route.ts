@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { buildDpsId, DpsInput, toNationalTaxCode, validateDpsInput } from "@/lib/fiscal/nfseNacional/dps";
 import { resolveIbgeByCep, resolveIbgeByName } from "@/lib/fiscal/nfseNacional/ibge";
-import { loadEmitterContext, NfseError, parseNfseXml, transmitDps } from "@/lib/fiscal/nfseNacional/service";
+import { loadEmitterContext, markInvoiceReplaced, NfseError, parseNfseXml, transmitDps } from "@/lib/fiscal/nfseNacional/service";
+import { SUBSTITUTION_REASONS } from "@/lib/fiscal/nfseNacional/substitution";
 import { CertificateError } from "@/lib/fiscal/nfseNacional/certificate";
 import { findNbs, findService, loadNfseCatalog, servicesForLc116 } from "@/lib/fiscal/nfseCatalog";
 
@@ -30,6 +31,7 @@ export async function POST(req: NextRequest) {
       service_location,
       template_id,
       receivable_id,
+      substitution,
       save_customer = true,
     } = body;
 
@@ -100,6 +102,35 @@ export async function POST(req: NextRequest) {
 
     const competenceDate = service_data.competence_date || new Date().toISOString().slice(0, 10);
 
+    // Nota substituta: confere a nota original (autorizada, da mesma empresa e ambiente)
+    let original: any = null;
+    if (substitution?.invoice_id) {
+      const { data: orig } = await supabase
+        .from("nfse_invoices")
+        .select("id, number, status, provider, environment, access_key, receivable_id, replaced_by_invoice_id")
+        .eq("id", substitution.invoice_id)
+        .eq("company_id", company_id)
+        .maybeSingle();
+      if (!orig || orig.provider !== "nacional" || !orig.access_key) {
+        return NextResponse.json({ error: "Nota a ser substituída não encontrada ou sem chave de acesso." }, { status: 400 });
+      }
+      if (orig.status !== "authorized") {
+        return NextResponse.json({ error: "Só é possível substituir uma nota autorizada (não cancelada)." }, { status: 400 });
+      }
+      if (orig.replaced_by_invoice_id) {
+        return NextResponse.json({ error: "Esta nota já tem uma nota substituta." }, { status: 400 });
+      }
+      if (orig.environment !== ctx.environment) {
+        return NextResponse.json(
+          { error: "A nota original foi emitida em outro ambiente (produção x teste). Ajuste o ambiente nas configurações fiscais." },
+          { status: 400 }
+        );
+      }
+      original = orig;
+    }
+    const substitutionReasonCode = String(substitution?.reason_code || "");
+    const substitutionReasonText = String(substitution?.reason || "").trim();
+
     const dpsInput: DpsInput = {
       tpAmb: ctx.config.tpAmb,
       layout: ctx.config.layout,
@@ -151,6 +182,9 @@ export async function POST(req: NextRequest) {
               classCode: service_data.ibscbs_class_code,
             }
           : null,
+      substitution: original
+        ? { accessKey: original.access_key, reasonCode: substitutionReasonCode, reason: substitutionReasonText || null }
+        : null,
     };
 
     const validation = validateDpsInput(dpsInput);
@@ -208,8 +242,12 @@ export async function POST(req: NextRequest) {
         company_id,
         customer_id: finalCustomerId,
         template_id: template_id && !String(template_id).startsWith("tpl-") ? template_id : null,
-        receivable_id: receivable_id || null,
+        receivable_id: receivable_id || original?.receivable_id || null,
         provider: "nacional",
+        replaces_invoice_id: original?.id || null,
+        substitution_reason: original
+          ? `${SUBSTITUTION_REASONS.find((r) => r.code === substitutionReasonCode)?.label || substitutionReasonCode}${substitutionReasonText ? `: ${substitutionReasonText}` : ""}`
+          : null,
         environment: ctx.environment,
         dps_id: dpsId,
         dps_series: dpsInput.series,
@@ -291,21 +329,31 @@ export async function POST(req: NextRequest) {
       .select("*, template:service_templates(name)")
       .single();
 
-    if (receivable_id && outcome.status !== "rejected") {
+    // Substituta autorizada: a Sefin cancela a original; registra isso na original
+    if (original && outcome.status === "authorized") {
+      await markInvoiceReplaced(supabase, original.id, {
+        id: created.id,
+        number: update.number,
+        substitution_reason: created.substitution_reason,
+      });
+    }
+
+    const linkedReceivable = created.receivable_id;
+    if (linkedReceivable && outcome.status !== "rejected") {
       await supabase
         .from("receivables")
         .update({
           nfse_invoice_id: created.id,
           nf_status: outcome.status === "authorized" ? "emitida" : "em_processamento",
         })
-        .eq("id", receivable_id)
+        .eq("id", linkedReceivable)
         .eq("company_id", company_id);
       // Número da NFS-e na conta a receber (coluna usada na listagem)
       if (outcome.status === "authorized" && update.number) {
         await supabase
           .from("receivables")
           .update({ nf_number: String(update.number) })
-          .eq("id", receivable_id)
+          .eq("id", linkedReceivable)
           .eq("company_id", company_id);
       }
     }

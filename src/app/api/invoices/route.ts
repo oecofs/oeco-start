@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
       .from("nfse_invoices")
       // Lista sem os XMLs (podem ser grandes); o download usa /api/invoices/[id]/xml
       .select(
-        "id, company_id, customer_id, template_id, receivable_id, number, series, verification_code, customer_name, customer_document, customer_email, customer_city, customer_state, competence_date, issue_date, amount, cnae, service_code_lc116, service_description, iss_rate, iss_amount, iss_retained, tax_regime, status, status_message, created_at, provider, environment, access_key, dps_id, dps_number, national_tax_code, template:service_templates(name)"
+        "id, company_id, customer_id, template_id, receivable_id, number, series, verification_code, customer_name, customer_document, customer_email, customer_city, customer_state, competence_date, issue_date, amount, cnae, service_code_lc116, service_description, iss_rate, iss_amount, iss_retained, tax_regime, status, status_message, created_at, provider, environment, access_key, dps_id, dps_number, national_tax_code, nbs_code, municipal_service_code, replaces_invoice_id, replaced_by_invoice_id, template:service_templates(name)"
       )
       .eq("company_id", companyId)
       .order("created_at", { ascending: false });

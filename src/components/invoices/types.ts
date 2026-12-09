@@ -68,6 +68,11 @@ export interface NfseInvoice {
   dps_id?: string;
   dps_number?: number;
   national_tax_code?: string;
+  nbs_code?: string;
+  municipal_service_code?: string;
+  competence_date?: string; // "2026-10-31"
+  replaces_invoice_id?: string; // esta nota substitui outra
+  replaced_by_invoice_id?: string; // esta nota foi substituída por outra
   has_xml?: boolean;
 }
 
@@ -125,6 +130,11 @@ export function mapInvoiceRow(row: any): NfseInvoice {
     dps_id: row.dps_id || undefined,
     dps_number: row.dps_number ? Number(row.dps_number) : undefined,
     national_tax_code: row.national_tax_code || undefined,
+    nbs_code: row.nbs_code || undefined,
+    municipal_service_code: row.municipal_service_code || undefined,
+    competence_date: row.competence_date ? String(row.competence_date).slice(0, 10) : undefined,
+    replaces_invoice_id: row.replaces_invoice_id || undefined,
+    replaced_by_invoice_id: row.replaced_by_invoice_id || undefined,
     has_xml: Boolean(row.has_xml ?? row.nfse_xml),
   };
 }

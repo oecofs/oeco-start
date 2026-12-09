@@ -205,3 +205,24 @@ function sanitizeRaw(body: any) {
   }
   return copy;
 }
+
+/**
+ * Depois que a nota substituta é autorizada, a Sefin cancela a original.
+ * Registra isso na nota original (status, motivo e vínculo para a nova).
+ */
+export async function markInvoiceReplaced(
+  supabase: SupabaseClient,
+  originalId: string,
+  replacement: { id: string; number?: string | null; substitution_reason?: string | null }
+) {
+  await supabase
+    .from("nfse_invoices")
+    .update({
+      status: "cancelled",
+      status_message: `Substituída pela NFS-e nº ${replacement.number || "(em processamento)"}.`,
+      cancel_reason: replacement.substitution_reason || "Cancelada por substituição.",
+      replaced_by_invoice_id: replacement.id,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", originalId);
+}

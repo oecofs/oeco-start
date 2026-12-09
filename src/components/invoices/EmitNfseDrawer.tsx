@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { ServiceTemplate, InvoiceCustomer, NfseInvoice, mapInvoiceRow } from "./types";
 import { searchCnaeServices, ServiceCnaeDefinition, COMMON_SERVICE_CNAES } from "@/lib/fiscal/cnaeServiceDatabase";
 import { lookupCnpj, lookupCep, BRAZIL_UFS } from "@/lib/fiscal/cnpjLookup";
+import { SUBSTITUTION_REASONS } from "@/lib/fiscal/nfseNacional/substitution";
 import {
   competenceForMonth,
   defaultCompetenceDate,
@@ -23,6 +24,20 @@ export interface EmitInitialData {
   description?: string;
   /** Modelo usado na última nota deste cliente. */
   preferredTemplateId?: string;
+  /** Data de competência exata (substituição usa a da nota original). */
+  competenceDate?: string;
+  /** Códigos fiscais da nota original, usados quando o modelo dela não existe mais. */
+  serviceCodes?: {
+    cnae?: string;
+    lc116?: string;
+    issRate?: number;
+    issRetained?: boolean;
+    nationalTaxCode?: string;
+    nbsCode?: string;
+    municipalTaxCode?: string;
+  };
+  /** Emissão de nota substituta da nota informada. */
+  substitution?: { invoiceId: string; number?: string; accessKey: string };
 }
 
 interface EmitNfseDrawerProps {
@@ -96,6 +111,10 @@ export default function EmitNfseDrawer({
   const [isDescriptionModified, setIsDescriptionModified] = useState<boolean>(false);
   // Texto do modelo com as variáveis ({MES_REFERENCIA}, {TOMADOR}...), antes de preencher
   const [templateText, setTemplateText] = useState<string>("");
+
+  // Substituição de nota (motivo cMotivo + descrição xMotivo)
+  const [substReasonCode, setSubstReasonCode] = useState<string>("99");
+  const [substReason, setSubstReason] = useState<string>("");
 
   // Opção de salvar como novo modelo
   const [saveAsTemplate, setSaveAsTemplate] = useState<boolean>(false);
@@ -253,6 +272,24 @@ export default function EmitNfseDrawer({
         initialData?.description?.trim() || `Prestação de serviços referente ao mês de ${monthName}.`
       );
     }
+
+    // Substituição: parte exatamente dos dados da nota original
+    if (initialData?.substitution) {
+      const codes = initialData.serviceCodes || {};
+      if (!templates.some((t) => t.id === initialData.preferredTemplateId)) {
+        setSelectedTemplateId("");
+        setTemplateText("");
+        if (codes.cnae) setCnae(codes.cnae);
+        if (codes.lc116) setLc116(codes.lc116);
+      }
+      if (codes.issRate !== undefined) setIssRate(codes.issRate);
+      if (codes.issRetained !== undefined) setIssRetained(codes.issRetained);
+      if (initialData.competenceDate) setCompetenceDate(initialData.competenceDate);
+      setServiceDescription(initialData.description || "");
+      setIsDescriptionModified(true);
+      setSubstReasonCode("99");
+      setSubstReason("");
+    }
   }, [isOpen, initialData, customers, templates]);
 
   // Função que aplica os dados de um template
@@ -386,6 +423,18 @@ export default function EmitNfseDrawer({
       customerName,
       amount: parsedAmount,
     });
+    if (initialData?.substitution) {
+      const reason = substReason.trim();
+      if (substReasonCode === "99" && reason.length < 15) {
+        setErrorMessage("Descreva o motivo da substituição (mínimo de 15 caracteres). Ex.: valor do serviço informado errado.");
+        return;
+      }
+      if (reason && (reason.length < 15 || reason.length > 255)) {
+        setErrorMessage("A descrição do motivo da substituição deve ter entre 15 e 255 caracteres.");
+        return;
+      }
+    }
+
     const pending = unresolvedVariables(finalDescription);
     if (pending.length > 0) {
       setErrorMessage(
@@ -442,9 +491,13 @@ export default function EmitNfseDrawer({
           iss_rate: issRate,
           iss_retained: issRetained,
           // Códigos da NFS-e nacional vindos do modelo selecionado (cTribNac, NBS, cTribMun)
-          national_tax_code: selectedTemplate?.national_tax_code || undefined,
-          nbs_code: selectedTemplate?.nbs_code || undefined,
-          municipal_service_code: selectedTemplate?.municipal_service_code || undefined,
+          national_tax_code:
+            selectedTemplate?.national_tax_code || (!selectedTemplate ? initialData?.serviceCodes?.nationalTaxCode : undefined) || undefined,
+          nbs_code: selectedTemplate?.nbs_code || (!selectedTemplate ? initialData?.serviceCodes?.nbsCode : undefined) || undefined,
+          municipal_service_code:
+            selectedTemplate?.municipal_service_code ||
+            (!selectedTemplate ? initialData?.serviceCodes?.municipalTaxCode : undefined) ||
+            undefined,
           ibscbs_operation_code: selectedTemplate?.ibscbs_operation_code || undefined,
           ibscbs_class_code: selectedTemplate?.ibscbs_class_code || undefined,
         },
@@ -455,6 +508,9 @@ export default function EmitNfseDrawer({
         },
         template_id: selectedTemplateId || undefined,
         receivable_id: initialData?.receivableId || undefined,
+        substitution: initialData?.substitution
+          ? { invoice_id: initialData.substitution.invoiceId, reason_code: substReasonCode, reason: substReason.trim() || undefined }
+          : undefined,
         save_customer: saveCustomerUpdates,
       };
 
@@ -520,7 +576,9 @@ export default function EmitNfseDrawer({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                Emitir Nota Fiscal de Serviço (NFS-e)
+                {initialData?.substitution
+                  ? `Substituir NFS-e nº ${initialData.substitution.number || ""}`
+                  : "Emitir Nota Fiscal de Serviço (NFS-e)"}
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                   Simples Nacional
                 </span>
@@ -650,7 +708,52 @@ export default function EmitNfseDrawer({
                 </div>
               )}
 
-              {initialData?.receivableId && (
+              {initialData?.substitution && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <span>🔁</span>
+                    <div>
+                      <strong className="block">Nota substituta da NFS-e nº {initialData.substitution.number}</strong>
+                      <span className="text-amber-800">
+                        Os dados da nota original já estão preenchidos. Corrija o que estiver errado e emita: quando a nova
+                        nota for autorizada, o governo cancela a original automaticamente.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    <label className="block">
+                      <span className="text-[11px] font-bold block mb-1">Motivo da substituição *</span>
+                      <select
+                        value={substReasonCode}
+                        onChange={(e) => setSubstReasonCode(e.target.value)}
+                        className="w-full text-xs bg-white border border-amber-200 rounded-lg px-2 py-1.5"
+                      >
+                        {SUBSTITUTION_REASONS.map((r) => (
+                          <option key={r.code} value={r.code}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[11px] font-bold block mb-1">
+                        Descreva o motivo {substReasonCode === "99" ? "*" : "(opcional)"}
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={255}
+                        value={substReason}
+                        onChange={(e) => setSubstReason(e.target.value)}
+                        placeholder="Ex.: valor do serviço informado errado na nota original"
+                        className="w-full text-xs bg-white border border-amber-200 rounded-lg px-2 py-1.5"
+                      />
+                      <span className="text-[10px] text-amber-700">{substReason.trim().length}/255 (mínimo 15)</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {initialData?.receivableId && !initialData?.substitution && (
                 <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900 flex items-start gap-2">
                   <span>🔗</span>
                   <div>
@@ -1389,7 +1492,7 @@ export default function EmitNfseDrawer({
               ) : (
                 <>
                   <span>🚀</span>
-                  <span>Emitir NFS-e</span>
+                  <span>{initialData?.substitution ? "Emitir nota substituta" : "Emitir NFS-e"}</span>
                 </>
               )}
             </button>
