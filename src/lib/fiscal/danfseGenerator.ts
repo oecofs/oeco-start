@@ -7,6 +7,11 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { NfseInvoice } from "@/components/invoices/types";
 
+/** Consulta pública da NFS-e no Portal Nacional, pela chave de acesso. */
+export function nfsePublicConsultUrl(accessKey: string) {
+  return `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${accessKey}`;
+}
+
 interface GenerateDanfseOptions {
   invoice: NfseInvoice;
   companyName?: string;
@@ -50,7 +55,7 @@ export function generateDanfsePdf({
   doc.setFontSize(8);
   doc.setFont("helvetica", "normal");
   doc.setTextColor(100, 116, 139);
-  doc.text("Documento Auxiliar da NFS-e (DANFSE) — Padrão Nacional / ABRASF", 14, 21);
+  doc.text("Documento Auxiliar da NFS-e (DANFSe) — Padrão Nacional", 14, 21);
 
   // Selo de Homologação / Testes
   if (isTestEnvironment) {
@@ -61,7 +66,7 @@ export function generateDanfsePdf({
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7.5);
     doc.setTextColor(180, 83, 9);
-    doc.text("HOMOLOGAÇÃO - SEM VALOR FISCAL", pageWidth - 82, 17.5);
+    doc.text("PRODUÇÃO RESTRITA - SEM VALOR FISCAL", pageWidth - 83, 17.5);
   } else {
     doc.setFillColor(220, 252, 231);
     doc.setDrawColor(22, 163, 74);
@@ -79,19 +84,37 @@ export function generateDanfsePdf({
     startY: curY,
     margin: { left: 10, right: 10 },
     theme: "grid",
-    head: [["Número da NFS-e", "Série", "Data e Hora de Emissão", "Código de Verificação", "Competência"]],
+    head: [["Número da NFS-e", "Nº / Série da DPS", "Data e Hora de Emissão", "Competência"]],
     body: [[
-      invoice.number || "000001",
-      invoice.series || "E",
+      invoice.number || "—",
+      invoice.dps_number ? `${invoice.dps_number} / ${invoice.series || "1"}` : "—",
       new Date(invoice.issue_date).toLocaleString("pt-BR"),
-      invoice.verification_code || "AUT-TEST-99",
-      invoice.competence_month || "2026-10",
+      invoice.competence_month || "—",
     ]],
     styles: { fontSize: 8, cellPadding: 2.5, halign: "center" },
     headStyles: { fillColor: [241, 245, 249], textColor: [51, 65, 85], fontStyle: "bold" },
   });
 
-  curY = (doc as any).lastAutoTable.finalY + 4;
+  curY = (doc as any).lastAutoTable.finalY + 2;
+
+  // CHAVE DE ACESSO (identificador nacional da NFS-e)
+  if (invoice.access_key) {
+    autoTable(doc, {
+      startY: curY,
+      margin: { left: 10, right: 10 },
+      theme: "grid",
+      head: [["CHAVE DE ACESSO DA NFS-e"]],
+      body: [[
+        `${invoice.access_key.replace(/(\d{5})(?=\d)/g, "$1 ")}\n` +
+        `Consulte a autenticidade em ${nfsePublicConsultUrl(invoice.access_key)}`,
+      ]],
+      styles: { fontSize: 8, cellPadding: 2.5, halign: "center", font: "courier" },
+      headStyles: { fillColor: [241, 245, 249], textColor: [51, 65, 85], fontStyle: "bold", font: "helvetica" },
+    });
+    curY = (doc as any).lastAutoTable.finalY + 4;
+  } else {
+    curY += 2;
+  }
 
   // QUADRO DO PRESTADOR DE SERVIÇOS
   autoTable(doc, {
@@ -138,7 +161,9 @@ export function generateDanfsePdf({
     body: [[
       `${invoice.service_description}\n\n` +
       `---------------------------------------------------------------------------------------------------------\n` +
-      `Item da LC 116/03: ${invoice.service_code_lc116} | CNAE: ${invoice.cnae}\n` +
+      `Item da LC 116/03: ${invoice.service_code_lc116}` +
+      `${invoice.national_tax_code ? ` | Cód. Tributação Nacional: ${invoice.national_tax_code}` : ""}` +
+      `${invoice.cnae ? ` | CNAE: ${invoice.cnae}` : ""}\n` +
       `Tributação: ${invoice.tax_regime === "mei" ? "MEI (ISS Fixo - Não Retido)" : `Simples Nacional (Alíquota ISS: ${invoice.iss_rate}%)`}`
     ]],
     styles: { fontSize: 8, cellPadding: 3.5, textColor: [15, 23, 42] },
@@ -201,9 +226,13 @@ export function generateDanfsePdf({
   doc.setFontSize(7);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    "- Documento emitido por ME ou EPP optante pelo Simples Nacional.\n" +
+    (invoice.tax_regime === "mei"
+      ? "- Documento emitido por Microempreendedor Individual (MEI).\n"
+      : "- Documento emitido por ME ou EPP optante pelo Simples Nacional.\n") +
     "- Não gera direito a crédito fiscal de IPI ou ICMS.\n" +
-    (isTestEnvironment ? "- AMBIENTE DE HOMOLOGAÇÃO: Documento gerado para testes, sem validade tributária." : "- Transmissão processada e autorizada pelo sistema Spedy API."),
+    (isTestEnvironment
+      ? "- PRODUÇÃO RESTRITA: documento gerado para testes, sem validade tributária."
+      : "- NFS-e autorizada pelo Sistema Nacional da NFS-e (Sefin Nacional)."),
     12,
     curY + 4
   );
@@ -224,54 +253,24 @@ export function generateDanfsePdf({
 }
 
 /**
- * Gera e dispara o download do arquivo XML padrão NFS-e
+ * Baixa o XML oficial da NFS-e (devolvido pela Sefin Nacional na autorização).
  */
-export function downloadNfseXml(invoice: NfseInvoice, companyName = "Empresa Emissora") {
-  const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>
-<CompNfse xmlns="http://www.abrasf.org.br/nfse.xsd">
-  <Nfse versao="2.04">
-    <InfNfse Id="NFS-${invoice.number || '000001'}">
-      <Numero>${invoice.number || '000001'}</Numero>
-      <CodigoVerificacao>${invoice.verification_code || 'AUT-TEST'}</CodigoVerificacao>
-      <DataEmissao>${invoice.issue_date}</DataEmissao>
-      <Competencia>${invoice.competence_month}-01</Competencia>
-      <ValoresNfse>
-        <ValorServicos>${invoice.amount.toFixed(2)}</ValorServicos>
-        <ValorDeducoes>0.00</ValorDeducoes>
-        <ValorPis>0.00</ValorPis>
-        <ValorCofins>0.00</ValorCofins>
-        <ValorInss>0.00</ValorInss>
-        <ValorIr>0.00</ValorIr>
-        <ValorCsll>0.00</ValorCsll>
-        <IssRetido>${invoice.iss_retained ? 1 : 2}</IssRetido>
-        <ValorIss>${invoice.iss_amount.toFixed(2)}</ValorIss>
-        <Aliquota>${(invoice.iss_rate / 100).toFixed(4)}</Aliquota>
-      </ValoresNfse>
-      <PrestadorServico>
-        <RazaoSocial>${companyName}</RazaoSocial>
-      </PrestadorServico>
-      <TomadorServico>
-        <IdentificacaoTomador>
-          <CpfCnpj>
-            <Cnpj>${invoice.customer_document.replace(/\\D/g, '')}</Cnpj>
-          </CpfCnpj>
-        </IdentificacaoTomador>
-        <RazaoSocial>${invoice.customer_name}</RazaoSocial>
-      </TomadorServico>
-      <DadosServico>
-        <ItemListaServico>${invoice.service_code_lc116}</ItemListaServico>
-        <CodigoCnae>${invoice.cnae.replace(/\\D/g, '')}</CodigoCnae>
-        <Discriminacao>${invoice.service_description}</Discriminacao>
-      </DadosServico>
-    </InfNfse>
-  </Nfse>
-</CompNfse>`;
-
-  const blob = new Blob([xmlContent], { type: "application/xml" });
+export async function downloadNfseXml(invoice: NfseInvoice) {
+  if (!invoice.access_key) {
+    alert("O XML oficial só existe para notas autorizadas pela Sefin Nacional.");
+    return;
+  }
+  const res = await fetch(`/api/invoices/${invoice.id}/xml`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert(data.error || "XML oficial não disponível para esta nota.");
+    return;
+  }
+  const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `NFS-e_${invoice.number || "000001"}.xml`;
+  a.download = `NFS-e_${invoice.number || invoice.access_key}.xml`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

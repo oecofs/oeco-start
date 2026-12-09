@@ -1,10 +1,29 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { ServiceTemplate, InvoiceCustomer, NfseInvoice } from "./types";
+import { ServiceTemplate, InvoiceCustomer, NfseInvoice, mapInvoiceRow } from "./types";
 import { searchCnaeServices, ServiceCnaeDefinition, COMMON_SERVICE_CNAES } from "@/lib/fiscal/cnaeServiceDatabase";
 import { lookupCnpj, lookupCep, BRAZIL_UFS } from "@/lib/fiscal/cnpjLookup";
-import { generateDanfsePdf, downloadNfseXml } from "@/lib/fiscal/danfseGenerator";
+import {
+  competenceForMonth,
+  defaultCompetenceDate,
+  renderServiceDescription,
+  unresolvedVariables,
+} from "@/lib/fiscal/descriptionVariables";
+
+/** Dados vindos de uma conta a receber para pré-preencher a emissão. */
+export interface EmitInitialData {
+  receivableId?: string;
+  customerId?: string;
+  customerName?: string;
+  amount?: number;
+  /** Mês da conta (YYYY-MM): base da competência. */
+  monthRef?: string;
+  dueDate?: string;
+  description?: string;
+  /** Modelo usado na última nota deste cliente. */
+  preferredTemplateId?: string;
+}
 
 interface EmitNfseDrawerProps {
   isOpen: boolean;
@@ -12,15 +31,12 @@ interface EmitNfseDrawerProps {
   templates: ServiceTemplate[];
   customers: InvoiceCustomer[];
   companyId?: string;
-  initialData?: {
-    receivableId?: string;
-    customerName?: string;
-    amount?: number;
-    monthRef?: string;
-  } | null;
+  initialData?: EmitInitialData | null;
   onSuccess: (invoice: NfseInvoice) => void;
   onSaveNewTemplate: (template: Omit<ServiceTemplate, "id">) => void;
   onUpdateCustomer?: (customer: InvoiceCustomer) => void;
+  onDownloadDanfse?: (invoice: NfseInvoice) => void;
+  onDownloadXml?: (invoice: NfseInvoice) => void;
 }
 
 export default function EmitNfseDrawer({
@@ -33,6 +49,8 @@ export default function EmitNfseDrawer({
   onSuccess,
   onSaveNewTemplate,
   onUpdateCustomer,
+  onDownloadDanfse,
+  onDownloadXml,
 }: EmitNfseDrawerProps) {
   // 1. Estados do Cliente (Tomador)
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
@@ -76,6 +94,8 @@ export default function EmitNfseDrawer({
   // Descrição livre e editável
   const [serviceDescription, setServiceDescription] = useState<string>("");
   const [isDescriptionModified, setIsDescriptionModified] = useState<boolean>(false);
+  // Texto do modelo com as variáveis ({MES_REFERENCIA}, {TOMADOR}...), antes de preencher
+  const [templateText, setTemplateText] = useState<string>("");
 
   // Opção de salvar como novo modelo
   const [saveAsTemplate, setSaveAsTemplate] = useState<boolean>(false);
@@ -204,14 +224,14 @@ export default function EmitNfseDrawer({
       if (initialData.amount) {
         setAmountStr(initialData.amount.toFixed(2).replace(".", ","));
       }
-      if (initialData.customerName) {
-        const found = customers.find(
-          (c) => c.name.toLowerCase() === initialData.customerName?.toLowerCase()
-        );
+      if (initialData.customerId || initialData.customerName) {
+        const found =
+          customers.find((c) => initialData.customerId && c.id === initialData.customerId) ||
+          customers.find((c) => c.name.toLowerCase() === initialData.customerName?.toLowerCase());
         if (found) {
           handleSelectCustomer(found.id);
         } else {
-          setCustomerName(initialData.customerName);
+          setCustomerName(initialData.customerName || "");
           setSelectedCustomerId("");
           setIsEditingCustomer(true);
         }
@@ -220,12 +240,18 @@ export default function EmitNfseDrawer({
       handleSelectCustomer(customers[0].id);
     }
 
-    if (templates.length > 0 && !selectedTemplateId) {
-      applyTemplate(templates[0], competenceDate);
-    } else if (templates.length === 0 && !serviceDescription) {
+    if (templates.length > 0 && (initialData || !selectedTemplateId)) {
+      // Vindo de uma conta a receber: o modelo da última nota do cliente, se houver
+      const preferred = templates.find((t) => t.id === initialData?.preferredTemplateId);
+      selectTemplate(preferred || templates[0]);
+    } else if (templates.length === 0 && (initialData || !serviceDescription)) {
       setSelectedTemplateId("");
-      const { monthName } = formatDateLabels(competenceDate);
-      setServiceDescription(`Prestação de serviços referente ao mês de ${monthName}.`);
+      const date = initialData?.monthRef ? competenceForMonth("current", initialData.monthRef) : competenceDate;
+      setCompetenceDate(date);
+      const { monthName } = formatDateLabels(date);
+      setServiceDescription(
+        initialData?.description?.trim() || `Prestação de serviços referente ao mês de ${monthName}.`
+      );
     }
   }, [isOpen, initialData, customers, templates]);
 
@@ -240,14 +266,24 @@ export default function EmitNfseDrawer({
     const matchDef = COMMON_SERVICE_CNAES.find((s) => s.cnae === tpl.cnae);
     if (matchDef) setSelectedServiceDef(matchDef);
 
-    const { fullDate, monthName } = formatDateLabels(dateStr);
-    let populatedText = tpl.description;
-    populatedText = populatedText.replace(/\{MES_REFERENCIA\}/g, monthName);
-    populatedText = populatedText.replace(/\{COMPETENCIA\}/g, monthName);
-    populatedText = populatedText.replace(/\{DATA_COMPETENCIA\}/g, fullDate);
-
-    setServiceDescription(populatedText);
+    setTemplateText(tpl.description);
+    setServiceDescription(
+      renderServiceDescription(tpl.description, {
+        competenceDate: dateStr,
+        customerName,
+        amount: parsedAmount,
+      })
+    );
     setIsDescriptionModified(false);
+  };
+
+  // Escolher um modelo também define a competência padrão dele (mês atual ou anterior)
+  const selectTemplate = (tpl: ServiceTemplate) => {
+    const date = initialData?.monthRef
+      ? competenceForMonth(tpl.competence_mode, initialData.monthRef)
+      : defaultCompetenceDate(tpl.competence_mode);
+    setCompetenceDate(date);
+    applyTemplate(tpl, date);
   };
 
   const handleTemplateChange = (tplId: string) => {
@@ -263,7 +299,7 @@ export default function EmitNfseDrawer({
 
     const tpl = templates.find((t) => t.id === tplId);
     if (tpl) {
-      applyTemplate(tpl, competenceDate);
+      selectTemplate(tpl);
     }
   };
 
@@ -302,6 +338,14 @@ export default function EmitNfseDrawer({
     return isNaN(val) ? 0 : val;
   }, [amountStr]);
 
+  // Enquanto o texto não for editado à mão, acompanha cliente, valor e competência
+  useEffect(() => {
+    if (isDescriptionModified || !selectedTemplateId || !templateText) return;
+    setServiceDescription(
+      renderServiceDescription(templateText, { competenceDate, customerName, amount: parsedAmount })
+    );
+  }, [templateText, competenceDate, customerName, parsedAmount, isDescriptionModified, selectedTemplateId]);
+
   const issValue = useMemo(() => {
     return (parsedAmount * issRate) / 100;
   }, [parsedAmount, issRate]);
@@ -337,6 +381,19 @@ export default function EmitNfseDrawer({
       return;
     }
 
+    const finalDescription = renderServiceDescription(serviceDescription, {
+      competenceDate,
+      customerName,
+      amount: parsedAmount,
+    });
+    const pending = unresolvedVariables(finalDescription);
+    if (pending.length > 0) {
+      setErrorMessage(
+        `A discriminação ainda tem variáveis sem valor: ${pending.join(", ")}. Preencha o cliente e o valor ou ajuste o texto.`
+      );
+      return;
+    }
+
     setErrorMessage("");
     setIsSubmitting(true);
 
@@ -359,8 +416,9 @@ export default function EmitNfseDrawer({
       }
 
       // 1. Prepara payload completo da emissão
+      const selectedTemplate = templates.find((t) => t.id === selectedTemplateId);
       const apiPayload = {
-        company_id: companyId || "comp-1",
+        company_id: companyId,
         customer_id: selectedCustomerId || undefined,
         customer_data: {
           name: customerName.trim(),
@@ -376,14 +434,19 @@ export default function EmitNfseDrawer({
           zip_code: customerZip.trim() || undefined,
         },
         service_data: {
-          description: serviceDescription,
+          description: finalDescription,
           cnae,
           service_code_lc116: lc116,
           competence_date: competenceDate,
           amount: parsedAmount,
           iss_rate: issRate,
           iss_retained: issRetained,
-          tax_regime: "simples_nacional",
+          // Códigos da NFS-e nacional vindos do modelo selecionado (cTribNac, NBS, cTribMun)
+          national_tax_code: selectedTemplate?.national_tax_code || undefined,
+          nbs_code: selectedTemplate?.nbs_code || undefined,
+          municipal_service_code: selectedTemplate?.municipal_service_code || undefined,
+          ibscbs_operation_code: selectedTemplate?.ibscbs_operation_code || undefined,
+          ibscbs_class_code: selectedTemplate?.ibscbs_class_code || undefined,
         },
         service_location: {
           service_location_type: serviceLocationType,
@@ -395,57 +458,33 @@ export default function EmitNfseDrawer({
         save_customer: saveCustomerUpdates,
       };
 
-      setTransmissionStep("1/3 Validando dados fiscais e gerando RPS...");
-      await new Promise((r) => setTimeout(r, 400));
-
-      setTransmissionStep("2/3 Transmitindo para processamento no Spedy / Prefeitura...");
-
-      let finalInvoice: NfseInvoice | null = null;
-
-      try {
-        const res = await fetch("/api/invoices/emit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(apiPayload),
-        });
-
-        const data = await res.json().catch(() => ({}));
-
-        if (res.ok && data.invoice) {
-          finalInvoice = {
-            id: data.invoice.id,
-            number: data.invoice.number || `000${Math.floor(100 + Math.random() * 900)}`,
-            series: data.invoice.series || "1",
-            verification_code: data.invoice.verification_code || "AUT-SPEDY",
-            company_id: data.invoice.company_id,
-            customer_id: data.invoice.customer_id,
-            customer_name: data.invoice.customer_name,
-            customer_document: data.invoice.customer_document,
-            customer_city: `${data.invoice.customer_city} - ${data.invoice.customer_state}`,
-            template_name: templates.find((t) => t.id === selectedTemplateId)?.name || "Emissão Avulsa",
-            service_description: data.invoice.service_description,
-            cnae: data.invoice.cnae,
-            service_code_lc116: data.invoice.service_code_lc116,
-            competence_month: (data.invoice.competence_date || competenceDate).substring(0, 7),
-            issue_date: data.invoice.issue_date || new Date().toISOString(),
-            amount: Number(data.invoice.amount),
-            iss_rate: Number(data.invoice.iss_rate),
-            iss_amount: Number(data.invoice.iss_amount),
-            iss_retained: Boolean(data.invoice.iss_retained),
-            tax_regime: data.invoice.tax_regime || "simples_nacional",
-            status: data.invoice.status || "authorized",
-            status_message: data.invoice.status_message,
-            danfse_url: data.invoice.danfse_url || `https://stage-app.spedy.com.br/danfse/${data.invoice.number || "0001"}`,
-            xml_url: data.invoice.xml_url || `https://stage-app.spedy.com.br/xml/${data.invoice.number || "0001"}`,
-            receivable_id: initialData?.receivableId,
-          };
-        }
-      } catch (e) {
-        // Fallback para emissão em caso de ambiente sem banco local conectado
+      if (!companyId) {
+        throw new Error("Selecione a empresa emissora antes de emitir.");
       }
 
-      setTransmissionStep("3/3 NFS-e autorizada com sucesso!");
-      await new Promise((r) => setTimeout(r, 400));
+      setTransmissionStep("1/2 Validando dados e assinando a DPS com o certificado A1...");
+      await new Promise((r) => setTimeout(r, 300));
+      setTransmissionStep("2/2 Transmitindo para a Sefin Nacional...");
+
+      const res = await fetch("/api/invoices/emit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(apiPayload),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      // Nota registrada mas rejeitada: aparece na lista com o motivo, e o usuário corrige aqui mesmo
+      if (data.invoice && data.invoice.status === "rejected") {
+        onSuccess(mapInvoiceRow({ ...data.invoice, template_name: selectedTemplate?.name }));
+      }
+      if (!res.ok || !data.invoice) {
+        throw new Error(data.error || "A Sefin Nacional não confirmou a emissão. Nenhuma nota foi gerada.");
+      }
+
+      const finalInvoice = mapInvoiceRow({
+        ...data.invoice,
+        template_name: selectedTemplate?.name || "Emissão Avulsa",
+      });
 
       if (saveAsTemplate && newTemplateName.trim()) {
         onSaveNewTemplate({
@@ -458,41 +497,10 @@ export default function EmitNfseDrawer({
         });
       }
 
-      if (!finalInvoice) {
-        const randomNum = Math.floor(100 + Math.random() * 900);
-        const generatedNumber = `000${randomNum}`;
-        finalInvoice = {
-          id: `inv-${Date.now()}`,
-          number: generatedNumber,
-          series: "E",
-          verification_code: `${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
-          company_id: companyId || "comp-1",
-          customer_id: selectedCustomerId,
-          customer_name: customerName.trim(),
-          customer_document: customerDoc.trim(),
-          customer_city: `${customerCity} - ${customerState}`,
-          template_name: templates.find((t) => t.id === selectedTemplateId)?.name || "Emissão Avulsa",
-          service_description: serviceDescription,
-          cnae,
-          service_code_lc116: lc116,
-          competence_month: competenceDate.substring(0, 7),
-          issue_date: new Date().toISOString(),
-          amount: parsedAmount,
-          iss_rate: issRate,
-          iss_amount: issValue,
-          iss_retained: issRetained,
-          tax_regime: "simples_nacional",
-          status: "authorized",
-          danfse_url: `https://stage-app.spedy.com.br/danfse/${generatedNumber}`,
-          xml_url: `https://stage-app.spedy.com.br/xml/${generatedNumber}`,
-          receivable_id: initialData?.receivableId,
-        };
-      }
-
       setSuccessInvoice(finalInvoice);
       onSuccess(finalInvoice);
     } catch (err: any) {
-      setErrorMessage(err.message || "Erro ao transmitir nota fiscal para a prefeitura.");
+      setErrorMessage(err.message || "Erro ao transmitir a nota fiscal para a Sefin Nacional.");
     } finally {
       setIsSubmitting(false);
     }
@@ -518,7 +526,7 @@ export default function EmitNfseDrawer({
                 </span>
               </h2>
               <p className="text-xs text-slate-500">
-                Preenchimento rápido • Transmissão direta para a prefeitura
+                Preenchimento rápido • Emissão direta na API Nacional da NFS-e
               </p>
             </div>
           </div>
@@ -537,21 +545,42 @@ export default function EmitNfseDrawer({
           {successInvoice ? (
             /* TELA DE SUCESSO */
             <div className="py-8 px-4 text-center space-y-6 animate-in zoom-in-95 duration-200">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto text-3xl shadow-xs">
-                ✓
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-                  NFS-e Autorizada com Sucesso!
-                </span>
-                <h3 className="text-2xl font-black text-slate-900 pt-2">
-                  Nota Fiscal Nº {successInvoice.number}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Código de Verificação: <strong className="font-mono text-slate-700">{successInvoice.verification_code}</strong>
-                </p>
-              </div>
+              {successInvoice.status === "authorized" ? (
+                <>
+                  <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto text-3xl shadow-xs">
+                    ✓
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+                      NFS-e Autorizada!
+                    </span>
+                    <h3 className="text-2xl font-black text-slate-900 pt-2">
+                      Nota Fiscal Nº {successInvoice.number || "—"}
+                    </h3>
+                    {successInvoice.environment !== "production" && (
+                      <p className="text-[11px] font-bold text-amber-700">Produção restrita: nota de teste, sem valor fiscal</p>
+                    )}
+                    <p className="text-[11px] text-slate-500 break-all">
+                      Chave de acesso: <strong className="font-mono text-slate-700">{successInvoice.access_key}</strong>
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto text-3xl shadow-xs">
+                    ⏳
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-xs font-bold text-amber-700 uppercase tracking-wider bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
+                      Aguardando confirmação da Sefin
+                    </span>
+                    <p className="text-xs text-slate-600 pt-2 max-w-md mx-auto">
+                      {successInvoice.status_message ||
+                        "A DPS foi enviada, mas a confirmação não chegou. Use “Sincronizar” na lista de notas."}
+                    </p>
+                  </div>
+                </>
+              )}
 
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left space-y-2 text-xs max-w-md mx-auto">
                 <div className="flex justify-between">
@@ -573,23 +602,17 @@ export default function EmitNfseDrawer({
               <div className="flex flex-col sm:flex-row gap-3 justify-center max-w-md mx-auto pt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    generateDanfsePdf({
-                      invoice: successInvoice,
-                      companyName: "Sua Empresa Ltda",
-                      isTestEnvironment: true,
-                    });
-                  }}
-                  className="px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+                  disabled={successInvoice.status !== "authorized"}
+                  onClick={() => onDownloadDanfse?.(successInvoice)}
+                  className="disabled:opacity-40 px-4 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 flex items-center justify-center gap-2 shadow-xs cursor-pointer"
                 >
                   📄 Baixar DANFSE (PDF)
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    downloadNfseXml(successInvoice, "Sua Empresa Ltda");
-                  }}
-                  className="px-4 py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-50 flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
+                  disabled={successInvoice.status !== "authorized"}
+                  onClick={() => onDownloadXml?.(successInvoice)}
+                  className="disabled:opacity-40 px-4 py-2.5 bg-white border border-slate-300 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-50 flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
                 >
                   💾 Baixar XML
                 </button>
@@ -597,7 +620,7 @@ export default function EmitNfseDrawer({
                   type="button"
                   onClick={() => {
                     const msg = encodeURIComponent(
-                      `Olá ${successInvoice.customer_name}! Segue a sua Nota Fiscal nº ${successInvoice.number} referente aos serviços prestados em ${formatDateLabels(competenceDate).fullDate}. Valor: R$ ${successInvoice.amount.toFixed(2)}.`
+                      `Olá ${successInvoice.customer_name}! Segue a sua Nota Fiscal nº ${successInvoice.number} referente aos serviços prestados em ${formatDateLabels(competenceDate).fullDate}. Valor: R$ ${successInvoice.amount.toFixed(2)}.${successInvoice.access_key ? ` Chave de acesso: ${successInvoice.access_key}` : ""}`
                     );
                     window.open(`https://wa.me/?text=${msg}`, "_blank");
                   }}
@@ -624,6 +647,27 @@ export default function EmitNfseDrawer({
                 <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
                   <span>⚠️</span>
                   <span>{errorMessage}</span>
+                </div>
+              )}
+
+              {initialData?.receivableId && (
+                <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900 flex items-start gap-2">
+                  <span>🔗</span>
+                  <div>
+                    <strong className="block">Nota vinculada a uma conta a receber</strong>
+                    <span className="text-sky-800">
+                      {initialData.description || "Conta a receber"}
+                      {initialData.amount
+                        ? ` • ${initialData.amount.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`
+                        : ""}
+                      {initialData.dueDate
+                        ? ` • vence ${initialData.dueDate.split("-").reverse().join("/")}`
+                        : ""}
+                    </span>
+                    <span className="block text-[10px] text-sky-700 mt-0.5">
+                      Cliente, valor, modelo e competência já vieram preenchidos. Confira e emita; a conta será marcada com o número da nota.
+                    </span>
+                  </div>
                 </div>
               )}
 
@@ -1340,12 +1384,12 @@ export default function EmitNfseDrawer({
               {isSubmitting ? (
                 <>
                   <span className="animate-spin text-sm">⏳</span>
-                  <span>{transmissionStep || "Transmitindo para a Prefeitura..."}</span>
+                  <span>{transmissionStep || "Transmitindo para a Sefin Nacional..."}</span>
                 </>
               ) : (
                 <>
                   <span>🚀</span>
-                  <span>Transmitir NFS-e para Prefeitura</span>
+                  <span>Emitir NFS-e</span>
                 </>
               )}
             </button>

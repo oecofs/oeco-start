@@ -61,8 +61,13 @@ export async function POST(req: NextRequest) {
       cnae,
       service_code_lc116,
       municipal_service_code,
+      national_tax_code,
+      nbs_code,
+      ibscbs_operation_code,
+      ibscbs_class_code,
       default_iss_rate = 2.0,
       iss_retained_default = false,
+      competence_mode,
       is_favorite = false,
     } = body;
 
@@ -80,8 +85,13 @@ export async function POST(req: NextRequest) {
       cnae: cnae?.trim() || "7020-4/00",
       service_code_lc116: service_code_lc116?.trim() || "17.01",
       municipal_service_code: municipal_service_code?.trim() || null,
+      national_tax_code: (national_tax_code || "").replace(/\D/g, "").slice(0, 6) || null,
+      nbs_code: (nbs_code || "").replace(/\D/g, "").slice(0, 9) || null,
+      ibscbs_operation_code: (ibscbs_operation_code || "").replace(/\D/g, "").slice(0, 6) || null,
+      ibscbs_class_code: (ibscbs_class_code || "").replace(/\D/g, "").slice(0, 6) || null,
       default_iss_rate: Number(default_iss_rate),
       iss_retained_default: Boolean(iss_retained_default),
+      competence_mode: competence_mode === "previous" ? "previous" : "current",
       is_favorite: Boolean(is_favorite),
       updated_at: new Date().toISOString(),
     };

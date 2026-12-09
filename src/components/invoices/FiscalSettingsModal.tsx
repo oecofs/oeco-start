@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { CompanyFiscalSettings } from "./types";
+import { lookupCep } from "@/lib/fiscal/cnpjLookup";
 
 interface FiscalSettingsModalProps {
   isOpen: boolean;
@@ -27,6 +28,14 @@ export default function FiscalSettingsModal({
   const [municipalInscription, setMunicipalInscription] = useState("");
   const [taxRegime, setTaxRegime] = useState<"mei" | "simples_nacional">("simples_nacional");
   const [environment, setEnvironment] = useState<"sandbox" | "production">("sandbox");
+  const [cityName, setCityName] = useState("");
+  const [cityState, setCityState] = useState("");
+  const [cityIbge, setCityIbge] = useState("");
+  const [companyCep, setCompanyCep] = useState("");
+  const [cepLoading, setCepLoading] = useState(false);
+  const [simplesRate, setSimplesRate] = useState("");
+  const [dpsSeries, setDpsSeries] = useState("1");
+  const [dpsNextNumber, setDpsNextNumber] = useState("");
 
   // Arquivo do Certificado & Senha
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -54,6 +63,12 @@ export default function FiscalSettingsModal({
           setMunicipalInscription(data.settings.municipal_inscription || "");
           setTaxRegime(data.settings.tax_regime || "simples_nacional");
           setEnvironment(data.settings.environment || "sandbox");
+          setCityName(data.settings.city_name || "");
+          setCityState(data.settings.city_state || "");
+          setCityIbge(data.settings.city_ibge_code || "");
+          setSimplesRate(data.settings.simples_nacional_rate != null ? String(data.settings.simples_nacional_rate) : "");
+          setDpsSeries(data.settings.dps_series || "1");
+          setDpsNextNumber(data.settings.dps_next_number ? String(data.settings.dps_next_number) : "");
         }
       })
       .catch(() => {})
@@ -92,6 +107,14 @@ export default function FiscalSettingsModal({
       formData.append("municipal_inscription", municipalInscription);
       formData.append("tax_regime", taxRegime);
       formData.append("environment", environment);
+      formData.append("city_name", cityName);
+      formData.append("city_state", cityState);
+      formData.append("city_ibge_code", cityIbge);
+      formData.append("simples_nacional_rate", taxRegime === "simples_nacional" ? simplesRate : "");
+      formData.append("dps_series", dpsSeries);
+      if (dpsNextNumber && Number(dpsNextNumber) !== Number(currentSettings?.dps_next_number || 0)) {
+        formData.append("dps_next_number", dpsNextNumber);
+      }
 
       if (selectedFile) {
         formData.append("certificate", selectedFile);
@@ -116,6 +139,8 @@ export default function FiscalSettingsModal({
 
       if (data.settings) {
         setCurrentSettings(data.settings);
+        setCityIbge(data.settings.city_ibge_code || "");
+        setDpsNextNumber(data.settings.dps_next_number ? String(data.settings.dps_next_number) : "");
         if (onSaved) onSaved(data.settings);
       }
 
@@ -126,6 +151,22 @@ export default function FiscalSettingsModal({
       setFeedback({ type: "error", text: err.message || "Erro ao conectar com o servidor." });
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Preenche o município (e o código IBGE) a partir do CEP da empresa
+  const handleCepLookup = async () => {
+    setCepLoading(true);
+    setFeedback(null);
+    try {
+      const r = await lookupCep(companyCep);
+      setCityName(r.localidade);
+      setCityState(r.uf);
+      setCityIbge(r.ibge || "");
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "CEP não encontrado." });
+    } finally {
+      setCepLoading(false);
     }
   };
 
@@ -213,8 +254,13 @@ export default function FiscalSettingsModal({
                   <span className="text-xs text-slate-600 block">
                     Válido até: <strong className="text-slate-900">{formatDate(currentSettings.certificate_expiry) || "1 ano"}</strong>
                   </span>
+                  {currentSettings.certificate_subject && (
+                    <span className="text-[10px] text-slate-500 block truncate max-w-[260px]" title={currentSettings.certificate_subject}>
+                      {currentSettings.certificate_subject}
+                    </span>
+                  )}
                   <span className="text-[10px] text-slate-400">
-                    Assinatura eletrônica habilitada para emissão de NFS-e
+                    Assina as DPS e autentica a conexão com a Sefin Nacional
                   </span>
                 </div>
 
@@ -228,7 +274,7 @@ export default function FiscalSettingsModal({
               </div>
             ) : (
               <p className="text-xs text-slate-600 leading-relaxed">
-                Para assinar e emitir notas fiscais eletrônicas de serviço na prefeitura, anexe abaixo o arquivo do seu Certificado Digital modelo A1 com a respectiva senha.
+                A emissão pela API nacional exige o Certificado Digital A1 (e-CNPJ) da empresa. Ele assina cada nota e autentica a conexão com a Sefin Nacional.
               </p>
             )}
           </div>
@@ -307,7 +353,7 @@ export default function FiscalSettingsModal({
                   </button>
                 </div>
                 <span className="text-[10px] text-slate-400 block mt-1">
-                  🔒 A senha é transmitida com criptografia ponta a ponta e utilizada exclusivamente para assinatura na prefeitura.
+                  🔒 O certificado e a senha são guardados criptografados no servidor e usados apenas para assinar e transmitir suas NFS-e.
                 </span>
               </div>
             </div>
@@ -346,6 +392,103 @@ export default function FiscalSettingsModal({
             </div>
           </div>
 
+          {/* MUNICÍPIO DO PRESTADOR (cLocEmi) */}
+          <div className="p-4 rounded-2xl border border-slate-200 space-y-2.5">
+            <label className="text-[11px] font-bold text-slate-700 block">
+              Município do estabelecimento (código IBGE) *
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={companyCep}
+                onChange={(e) => setCompanyCep(e.target.value)}
+                placeholder="CEP da empresa"
+                className="flex-1 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+              />
+              <button
+                type="button"
+                onClick={handleCepLookup}
+                disabled={cepLoading || companyCep.replace(/\D/g, "").length !== 8}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 disabled:opacity-50 cursor-pointer"
+              >
+                {cepLoading ? "Buscando..." : "Buscar"}
+              </button>
+            </div>
+            <div className="grid grid-cols-[1fr_64px_96px] gap-2">
+              <input
+                type="text"
+                value={cityName}
+                onChange={(e) => setCityName(e.target.value)}
+                placeholder="Cidade"
+                className="text-xs text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+              />
+              <input
+                type="text"
+                maxLength={2}
+                value={cityState}
+                onChange={(e) => setCityState(e.target.value.toUpperCase())}
+                placeholder="UF"
+                className="text-xs text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={7}
+                value={cityIbge}
+                onChange={(e) => setCityIbge(e.target.value.replace(/\D/g, ""))}
+                placeholder="IBGE"
+                className="text-xs font-mono text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+              />
+            </div>
+            <span className="text-[10px] text-slate-400 block">
+              Busque pelo CEP ou digite cidade e UF: o código IBGE é identificado ao salvar.
+            </span>
+          </div>
+
+          {/* TRIBUTAÇÃO E NUMERAÇÃO */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            {taxRegime === "simples_nacional" && (
+              <div>
+                <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                  Alíquota efetiva do Simples (%) *
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={simplesRate}
+                  onChange={(e) => setSimplesRate(e.target.value)}
+                  placeholder="Ex: 6,00"
+                  className="w-full text-xs text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+                />
+                <span className="text-[10px] text-slate-400 block mt-0.5">Informada na nota (pTotTribSN)</span>
+              </div>
+            )}
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">Série da DPS</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={5}
+                value={dpsSeries}
+                onChange={(e) => setDpsSeries(e.target.value.replace(/\D/g, ""))}
+                className="w-full text-xs font-mono text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-slate-700 block mb-1">Próximo nº da DPS</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={dpsNextNumber}
+                onChange={(e) => setDpsNextNumber(e.target.value.replace(/\D/g, ""))}
+                placeholder="1"
+                className="w-full text-xs font-mono text-slate-800 bg-white border border-slate-200 rounded-xl px-3 py-2"
+              />
+              <span className="text-[10px] text-slate-400 block mt-0.5">Só avança; use se já emitia por outro sistema</span>
+            </div>
+          </div>
+
           <div>
             <label className="text-[11px] font-bold text-slate-700 block mb-1">
               Ambiente de Emissão
@@ -364,7 +507,7 @@ export default function FiscalSettingsModal({
                 />
                 <div className="flex items-center gap-1.5">
                   <span className={`w-2.5 h-2.5 rounded-full ${environment === "sandbox" ? "bg-amber-500" : "bg-slate-300"}`} />
-                  <span>Homologação (Testes)</span>
+                  <span>Produção Restrita (testes, sem valor fiscal)</span>
                 </div>
               </label>
 
@@ -381,7 +524,7 @@ export default function FiscalSettingsModal({
                 />
                 <div className="flex items-center gap-1.5">
                   <span className={`w-2.5 h-2.5 rounded-full ${environment === "production" ? "bg-emerald-500" : "bg-slate-300"}`} />
-                  <span>Produção Oficial</span>
+                  <span>Produção (notas com valor fiscal)</span>
                 </div>
               </label>
             </div>

@@ -24,7 +24,10 @@ export async function GET(req: NextRequest) {
 
     let query = supabase
       .from("nfse_invoices")
-      .select("*, template:service_templates(name)")
+      // Lista sem os XMLs (podem ser grandes); o download usa /api/invoices/[id]/xml
+      .select(
+        "id, company_id, customer_id, template_id, receivable_id, number, series, verification_code, customer_name, customer_document, customer_email, customer_city, customer_state, competence_date, issue_date, amount, cnae, service_code_lc116, service_description, iss_rate, iss_amount, iss_retained, tax_regime, status, status_message, created_at, provider, environment, access_key, dps_id, dps_number, national_tax_code, template:service_templates(name)"
+      )
       .eq("company_id", companyId)
       .order("created_at", { ascending: false });
 
@@ -33,7 +36,9 @@ export async function GET(req: NextRequest) {
     }
 
     if (competenceMonth) {
-      query = query.gte("competence_date", `${competenceMonth}-01`).lte("competence_date", `${competenceMonth}-31`);
+      const [y, m] = competenceMonth.split("-").map(Number);
+      const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+      query = query.gte("competence_date", `${competenceMonth}-01`).lt("competence_date", next);
     }
 
     const { data: invoices, error } = await query;
@@ -46,7 +51,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ invoices: invoices || [] });
+    return NextResponse.json({
+      invoices: (invoices || []).map((inv: any) => ({ ...inv, has_xml: Boolean(inv.access_key) })),
+    });
   } catch (error: any) {
     return NextResponse.json({ error: error.message || "Erro ao buscar notas fiscais." }, { status: 500 });
   }
