@@ -74,8 +74,8 @@ export default function EmitNfseDrawer({
   const [customerDoc, setCustomerDoc] = useState<string>("");
   const [customerEmail, setCustomerEmail] = useState<string>("");
   const [customerPhone, setCustomerPhone] = useState<string>("");
-  const [customerCity, setCustomerCity] = useState<string>("São Paulo");
-  const [customerState, setCustomerState] = useState<string>("SP");
+  const [customerCity, setCustomerCity] = useState<string>("");
+  const [customerState, setCustomerState] = useState<string>("");
   const [customerStreet, setCustomerStreet] = useState<string>("");
   const [customerNumber, setCustomerNumber] = useState<string>("");
   const [customerComplement, setCustomerComplement] = useState<string>("");
@@ -170,8 +170,8 @@ export default function EmitNfseDrawer({
       setCustomerDoc(found.document || "");
       setCustomerEmail(found.email || "");
       setCustomerPhone(found.phone || "");
-      setCustomerCity(found.city || "São Paulo");
-      setCustomerState(found.state || "SP");
+      setCustomerCity(found.city || "");
+      setCustomerState(found.state || "");
       setCustomerStreet(found.street || "");
       setCustomerNumber(found.number || "");
       setCustomerComplement(found.complement || "");
@@ -400,11 +400,6 @@ export default function EmitNfseDrawer({
 
     if (!customerDoc.trim()) {
       setErrorMessage("O CPF ou CNPJ do cliente é obrigatório para emissão de nota fiscal.");
-      return;
-    }
-
-    if (!customerCity.trim() || !customerState.trim()) {
-      setErrorMessage("Informe a Cidade e UF do tomador para emissão fiscal válida.");
       return;
     }
 
@@ -805,6 +800,8 @@ export default function EmitNfseDrawer({
                         setCustomerStreet("");
                         setCustomerNumber("");
                         setCustomerNeighborhood("");
+                        setCustomerCity("");
+                        setCustomerState("");
                         setIsEditingCustomer(true);
                       } else {
                         handleSelectCustomer(e.target.value);
@@ -832,7 +829,12 @@ export default function EmitNfseDrawer({
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4">
-                      <span>📍 {customerCity} - {customerState} {customerZip ? `(CEP ${customerZip})` : ""}</span>
+                      <span>
+                        📍{" "}
+                        {customerCity
+                          ? `${customerCity}${customerState ? ` - ${customerState}` : ""}${customerZip ? ` (CEP ${customerZip})` : ""}`
+                          : "Endereço não informado (opcional)"}
+                      </span>
                       {customerEmail && <span>✉️ {customerEmail}</span>}
                       {customerPhone && <span>📱 {customerPhone}</span>}
                     </div>
@@ -989,7 +991,7 @@ export default function EmitNfseDrawer({
                       {/* CIDADE ESTRUTURADA */}
                       <div className="sm:col-span-2">
                         <label className="text-[10px] font-bold text-slate-600 block mb-0.5">
-                          Cidade do Tomador *
+                          Cidade do Tomador
                         </label>
                         <input
                           type="text"
@@ -1003,13 +1005,14 @@ export default function EmitNfseDrawer({
                       {/* UF COM SELECT PADRÃO BRASIL (EVITA ERROS DE DIGITAÇÃO) */}
                       <div>
                         <label className="text-[10px] font-bold text-slate-600 block mb-0.5">
-                          UF (Estado) *
+                          UF (Estado)
                         </label>
                         <select
                           value={customerState}
                           onChange={(e) => setCustomerState(e.target.value)}
                           className="w-full text-xs font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         >
+                          <option value="">—</option>
                           {BRAZIL_UFS.map((u) => (
                             <option key={u.uf} value={u.uf}>
                               {u.uf} - {u.name}
@@ -1283,7 +1286,7 @@ export default function EmitNfseDrawer({
                             }}
                             className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300"
                           />
-                          <span>Mesma cidade do cliente tomador ({customerCity} - {customerState})</span>
+                          <span>Mesma cidade do cliente tomador{customerCity ? ` (${customerCity} - ${customerState})` : ""}</span>
                         </label>
                       )}
 
