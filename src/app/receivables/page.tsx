@@ -20,6 +20,8 @@ type Receivable = {
   client_name: string;
   description: string;
   nf_number: string | null;
+  nf_status?: string | null;
+  nfse_invoice_id?: string | null;
   amount: number;
   received_amount: number;
   due_date: string;
@@ -1308,11 +1310,19 @@ export default function ReceivablesPage() {
                                 >
                                   NFS-e {r.nf_number}
                                 </Link>
-                              ) : (
+                              ) : r.nfse_invoice_id && r.nf_status === "em_processamento" ? (
                                 <Link
                                   href="/invoices"
+                                  className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px] hover:bg-amber-100 transition-colors"
+                                  title="NFS-e em processamento na Sefin Nacional. Consulte no módulo fiscal."
+                                >
+                                  ⏳ Processando
+                                </Link>
+                              ) : (
+                                <Link
+                                  href={`/invoices?receivable=${r.id}`}
                                   className="text-[10px] text-emerald-700 hover:text-emerald-900 hover:underline font-bold"
-                                  title="Ir para o módulo de emissão de NFS-e"
+                                  title="Emitir a NFS-e desta conta, com cliente, valor e competência já preenchidos"
                                 >
                                   + Emitir
                                 </Link>
@@ -1408,7 +1418,7 @@ export default function ReceivablesPage() {
 
                                 {/* Botão Módulo Fiscal NFS-e */}
                                 <Link
-                                  href="/invoices"
+                                  href={r.nf_number || r.nfse_invoice_id ? "/invoices" : `/invoices?receivable=${r.id}`}
                                   className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs rounded-lg transition-colors flex items-center gap-1 shadow-2xs"
                                   title="Emitir / Acompanhar NFS-e no módulo fiscal"
                                 >

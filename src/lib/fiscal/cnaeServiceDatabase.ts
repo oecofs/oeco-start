@@ -215,7 +215,8 @@ export const COMMON_SERVICE_CNAES: ServiceCnaeDefinition[] = [
     cnae: "5912-0/99",
     description: "Atividades de pós-produção cinematográfica, de vídeos e de programas de televisão (Edição)",
     keywords: ["edicao", "pos producao", "video", "audiovisual", "animacao", "motion"],
-    lc116: "13.01",
+    // 13.01 foi vetado na LC 116 e não existe na lista nacional; edição/trucagem de vídeo é 13.03
+    lc116: "13.03",
     category: "Marketing & Comunicação",
     default_iss: 2.0,
   },

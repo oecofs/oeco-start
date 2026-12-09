@@ -21,6 +21,7 @@ export interface CepLookupResult {
   bairro: string;
   localidade: string;
   uf: string;
+  ibge?: string;
 }
 
 export const BRAZIL_UFS = [
@@ -119,5 +120,6 @@ export async function lookupCep(cepRaw: string): Promise<CepLookupResult> {
     bairro: data.bairro || "",
     localidade: data.localidade || "",
     uf: data.uf || "",
+    ibge: data.ibge || "",
   };
 }
