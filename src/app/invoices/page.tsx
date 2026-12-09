@@ -278,6 +278,31 @@ export default function InvoicesPage() {
   const handleInvoiceIssued = (newInvoice: NfseInvoice) => {
     upsertInvoice(newInvoice);
     fetchRealCustomers();
+    // Nota substituta: a original muda de situação no banco; recarrega a lista
+    if (newInvoice.replaces_invoice_id || emitInitialData?.substitution) fetchBackendData();
+  };
+
+  // Abre a emissão já preenchida com os dados da nota a ser substituída
+  const handleStartSubstitution = (inv: NfseInvoice) => {
+    setEmitInitialData({
+      customerId: inv.customer_id,
+      customerName: inv.customer_name,
+      amount: inv.amount,
+      description: inv.service_description,
+      competenceDate: inv.competence_date,
+      preferredTemplateId: inv.template_id,
+      serviceCodes: {
+        cnae: inv.cnae,
+        lc116: inv.service_code_lc116,
+        issRate: inv.iss_rate,
+        issRetained: inv.iss_retained,
+        nationalTaxCode: inv.national_tax_code,
+        nbsCode: inv.nbs_code,
+        municipalTaxCode: inv.municipal_service_code,
+      },
+      substitution: { invoiceId: inv.id, number: inv.number, accessKey: inv.access_key || "" },
+    });
+    setIsEmitDrawerOpen(true);
   };
 
   // Consulta a Sefin Nacional (notas em processamento ou para atualizar o XML)
@@ -587,8 +612,11 @@ export default function InvoicesPage() {
                           </span>
                         )}
                         {inv.status === "cancelled" && (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
-                            Cancelada
+                          <span
+                            title={inv.status_message || undefined}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200"
+                          >
+                            {inv.replaced_by_invoice_id ? "Substituída" : "Cancelada"}
                           </span>
                         )}
                       </td>
@@ -676,6 +704,17 @@ export default function InvoicesPage() {
                               className="w-7 h-7 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 flex items-center justify-center text-xs transition-all cursor-pointer disabled:opacity-50"
                             >
                               {busyInvoiceId === inv.id ? "…" : "⟳"}
+                            </button>
+                          )}
+
+                          {inv.status === "authorized" && inv.access_key && !inv.replaced_by_invoice_id && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartSubstitution(inv)}
+                              title="Substituir esta nota por uma corrigida (a original é cancelada automaticamente)"
+                              className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-700 flex items-center justify-center text-xs transition-all cursor-pointer"
+                            >
+                              🔁
                             </button>
                           )}
 

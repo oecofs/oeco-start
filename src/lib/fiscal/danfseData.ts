@@ -221,6 +221,8 @@ export function buildDanfseData(invoice: NfseInvoice, nfseXml?: string | null, f
   }
   const infCpl = tag(serv, "xInfComp") || tag(dps, "xInfComp");
   if (infCpl) complementary.push(infCpl);
+  const substKey = tag(block(dps, "subst"), "chSubstda");
+  if (substKey) complementary.push(`NFS-e substituta da NFS-e de chave de acesso ${substKey}.`);
 
   return {
     accessKey: invoice.access_key || DASH,

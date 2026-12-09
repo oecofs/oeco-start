@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { loadEmitterContext, NfseError, parseNfseXml, resolveByDps } from "@/lib/fiscal/nfseNacional/service";
+import { loadEmitterContext, markInvoiceReplaced, NfseError, parseNfseXml, resolveByDps } from "@/lib/fiscal/nfseNacional/service";
 import { readNfseFromResponse } from "@/lib/fiscal/nfseNacional/client";
 import { CertificateError } from "@/lib/fiscal/nfseNacional/certificate";
 
@@ -74,6 +74,15 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
       .single();
     if (updErr) {
       return NextResponse.json({ error: updErr.message }, { status: 500 });
+    }
+
+    // Substituta que saiu do processamento como autorizada: marca a original
+    if (invoice.replaces_invoice_id && update.status === "authorized" && invoice.status !== "authorized") {
+      await markInvoiceReplaced(supabase, invoice.replaces_invoice_id, {
+        id: invoice.id,
+        number: update.number,
+        substitution_reason: invoice.substitution_reason,
+      });
     }
 
     if (invoice.receivable_id && update.status) {

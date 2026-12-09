@@ -7,6 +7,7 @@
 
 import { DpsLayoutProfile, NFSE_LAYOUT_VERSION, NFSE_NAMESPACE, APP_VERSION } from "./config";
 import { el, elAttrs, sanitizeText, XmlNode } from "./xml";
+import { SubstitutionInput, validateSubstitution } from "./substitution";
 
 export type ProviderRegime = "mei" | "simples_nacional";
 
@@ -55,6 +56,8 @@ export interface DpsInput {
     cst: string;
     classCode: string; // cClassTrib
   } | null;
+  /** Nota substituta: grupo "subst" com a chave da NFS-e que ela substitui. */
+  substitution?: SubstitutionInput | null;
 }
 
 const digits = (v?: string | null) => (v || "").replace(/\D/g, "");
@@ -106,6 +109,7 @@ export function validateDpsInput(input: DpsInput): string[] {
     errors.push("Informe a alíquota de ISS quando o ISS for retido pelo tomador.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.competenceDate)) errors.push("Data de competência inválida.");
+  if (input.substitution) errors.push(...validateSubstitution(input.substitution));
   return errors;
 }
 
@@ -186,6 +190,16 @@ export function buildDps(input: DpsInput): { id: string; root: XmlNode; infDps: 
     el("tpEmit", "1"),
     nt009 ? el("finNFSe", "0") : null,
     el("cLocEmi", input.provider.cityIbge),
+    input.substitution
+      ? el(
+          "subst",
+          el("chSubstda", input.substitution.accessKey),
+          el("cMotivo", input.substitution.reasonCode),
+          input.substitution.reason?.trim()
+            ? el("xMotivo", sanitizeText(input.substitution.reason).slice(0, 255))
+            : null
+        )
+      : null,
     el(
       "prest",
       el("CNPJ", provCnpj),
