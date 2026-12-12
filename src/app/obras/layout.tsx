@@ -180,6 +180,17 @@ export default function ObrasLayout({ children }: { children: React.ReactNode })
             </Link>
           );
         })}
+
+        {/* Volta para o sistema principal (no desktop esse link fica no topo) */}
+        {!isObrasOnly && (
+          <Link
+            href="/dashboard"
+            className="flex flex-col items-center justify-center py-1 px-4 rounded-xl transition-all text-gray-500 font-medium hover:text-gray-800"
+          >
+            <span className="text-xl opacity-70">💼</span>
+            <span className="text-[11px] leading-tight mt-0.5">Financeiro</span>
+          </Link>
+        )}
       </nav>
     </div>
   );

@@ -32,6 +32,16 @@ const CATEGORIES = [
   "Outro",
 ];
 
+/** Sugestões de ciclo de retorno por categoria (o salão ajusta). */
+const RETURN_SUGGESTIONS: Record<string, number> = {
+  "Cabelo": 45,
+  "Barba & Bigode": 20,
+  "Unhas & Manicure": 15,
+  "Sobrancelha & Cílios": 20,
+  "Depilação": 30,
+  "Estética Facial": 30,
+};
+
 function newRowKey() {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -58,6 +68,12 @@ export default function ServiceModal({
     serviceToEdit?.default_commission_pct ? String(serviceToEdit.default_commission_pct) : ""
   );
   const [description, setDescription] = useState(serviceToEdit?.description || "");
+  const [returnMode, setReturnMode] = useState<"auto" | "fixed" | "off">(
+    serviceToEdit?.return_mode || "auto"
+  );
+  const [returnCycle, setReturnCycle] = useState(
+    serviceToEdit?.return_cycle_days ? String(serviceToEdit.return_cycle_days) : ""
+  );
 
   // Ficha técnica (insumos de estoque gastos no serviço)
   const [consumptionItems, setConsumptionItems] = useState<InventoryItem[]>([]);
@@ -167,6 +183,12 @@ export default function ServiceModal({
       return;
     }
 
+    const cycle = parseInt(returnCycle, 10);
+    if (returnMode === "fixed" && (!cycle || cycle < 1 || cycle > 730)) {
+      setError("Informe o ciclo de retorno em dias (de 1 a 730) ou escolha outra opção de retorno.");
+      return;
+    }
+
     setSaving(true);
     setError(null);
 
@@ -181,6 +203,8 @@ export default function ServiceModal({
         buffer_minutes: parseInt(bufferMinutes, 10) || 0,
         default_commission_pct: commissionPct ? parseFloat(commissionPct) : null,
         description: description.trim() || null,
+        return_mode: returnMode,
+        return_cycle_days: returnMode === "fixed" ? cycle : null,
       });
     } catch (err: any) {
       setError(err?.message || "Erro ao salvar serviço.");
@@ -349,6 +373,68 @@ export default function ServiceModal({
               placeholder="Ex: Inclui lavagem com shampoo especial e finalização"
               className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs"
             />
+          </div>
+
+          {/* Retorno previsto (CRM) */}
+          <div className="bg-purple-50/50 border border-purple-100 rounded-xl p-3 space-y-2">
+            <div>
+              <span className="block text-xs font-bold text-purple-900">🔔 Retorno do cliente (CRM)</span>
+              <span className="block text-[11px] text-purple-800/80">
+                Quando lembrar o cliente de voltar para este serviço.
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {[
+                {
+                  id: "auto" as const,
+                  label: "Automático",
+                  hint: "Lembra só quem já tem ritmo próprio (fez 3+ vezes, com intervalos parecidos).",
+                },
+                {
+                  id: "fixed" as const,
+                  label: "Ciclo definido",
+                  hint: "Usa o ritmo do cliente quando existir; senão, o ciclo abaixo.",
+                },
+                {
+                  id: "off" as const,
+                  label: "Não acompanhar",
+                  hint: "Nunca lembra. Ex.: noiva, evento, adicionais.",
+                },
+              ].map((opt) => (
+                <label key={opt.id} className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="return_mode"
+                    checked={returnMode === opt.id}
+                    onChange={() => {
+                      setReturnMode(opt.id);
+                      if (opt.id === "fixed" && !returnCycle && RETURN_SUGGESTIONS[category]) {
+                        setReturnCycle(String(RETURN_SUGGESTIONS[category]));
+                      }
+                    }}
+                    className="mt-0.5 text-primary focus:ring-primary/20"
+                  />
+                  <span className="text-[11px] leading-tight">
+                    <strong className="text-gray-800">{opt.label}</strong>
+                    <span className="block text-gray-500">{opt.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {returnMode === "fixed" && (
+              <div className="flex items-center gap-2 pl-5">
+                <span className="text-[11px] text-gray-700">Retorno a cada</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="730"
+                  value={returnCycle}
+                  onChange={(e) => setReturnCycle(e.target.value)}
+                  className="w-20 px-2 py-1.5 border border-purple-200 rounded-lg bg-white text-[11px] text-right font-bold"
+                />
+                <span className="text-[11px] text-gray-700">dias</span>
+              </div>
+            )}
           </div>
 
           {/* Ficha Técnica */}

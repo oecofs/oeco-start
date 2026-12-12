@@ -55,6 +55,9 @@ export interface BeautyService {
   duration_minutes: number;
   buffer_minutes?: number | null;
   description?: string | null;
+  /** Retorno previsto (migration 049): auto | fixed | off */
+  return_mode?: "auto" | "fixed" | "off" | null;
+  return_cycle_days?: number | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;

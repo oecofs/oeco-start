@@ -28,6 +28,8 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
   const [customerName, setCustomerName] = useState("");
   const [hasRememberedPhone, setHasRememberedPhone] = useState(false);
   const [isNewCustomer, setIsNewCustomer] = useState(false);
+  // Modo balcão: aberto pela equipe (CRM) já com o cliente preenchido; não grava a memória do navegador
+  const [assisted, setAssisted] = useState(false);
   const [smartSuggestion, setSmartSuggestion] = useState<any>(null);
 
   // ETAPA 2: Procedimento / Serviço
@@ -56,11 +58,26 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
         setLoading(true);
         setError(null);
 
-        // Verifica memória local no navegador
-        const localPhone = typeof window !== "undefined" ? localStorage.getItem("oeco_beauty_client_phone") || "" : "";
-        const localName = typeof window !== "undefined" ? localStorage.getItem("oeco_beauty_client_name") || "" : "";
+        // Modo balcão (?balcao=1&tel=...&nome=...): a equipe agenda para o cliente
+        const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const qTel = (urlParams?.get("tel") || "").replace(/\D/g, "");
+        const isAssisted = urlParams?.get("balcao") === "1";
+        setAssisted(isAssisted);
 
-        if (localPhone) {
+        // Verifica memória local no navegador (ignorada no modo balcão)
+        let localPhone =
+          typeof window !== "undefined" && !isAssisted ? localStorage.getItem("oeco_beauty_client_phone") || "" : "";
+        let localName =
+          typeof window !== "undefined" && !isAssisted ? localStorage.getItem("oeco_beauty_client_name") || "" : "";
+
+        if (isAssisted) {
+          localPhone = qTel ? formatPhone(qTel) : "";
+          localName = urlParams?.get("nome") || "";
+          setPhone(localPhone);
+          setCustomerName(localName);
+          setHasRememberedPhone(false);
+          if (localName) setIsNewCustomer(true); // mostra o nome já preenchido no 1º passo
+        } else if (localPhone) {
           setPhone(localPhone);
           setCustomerName(localName);
           setHasRememberedPhone(true);
@@ -106,7 +123,7 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
 
         if (data.customer) {
           setCustomerName(data.customer.name);
-          if (typeof window !== "undefined") {
+          if (typeof window !== "undefined" && !isAssisted) {
             localStorage.setItem("oeco_beauty_client_name", data.customer.name);
           }
         }
@@ -163,7 +180,7 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
 
       if (data.customer) {
         setCustomerName(data.customer.name);
-        if (typeof window !== "undefined") {
+        if (typeof window !== "undefined" && !assisted) {
           localStorage.setItem("oeco_beauty_client_phone", phone);
           localStorage.setItem("oeco_beauty_client_name", data.customer.name);
         }
@@ -174,7 +191,7 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
       } else {
         // Cliente ainda não cadastrado no banco: se já digitou o nome, avança
         if (customerName.trim()) {
-          if (typeof window !== "undefined") {
+          if (typeof window !== "undefined" && !assisted) {
             localStorage.setItem("oeco_beauty_client_phone", phone);
             localStorage.setItem("oeco_beauty_client_name", customerName.trim());
           }
@@ -194,7 +211,7 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
 
   // Continuar com o número salvo na memória
   function handleContinueWithSavedPhone() {
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && !assisted) {
       localStorage.setItem("oeco_beauty_client_phone", phone);
       localStorage.setItem("oeco_beauty_client_name", customerName);
     }
@@ -318,11 +335,12 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
   // 2. CONSULTA DE SLOTS DA ETAPA 4 (Ao trocar data ou profissional)
   useEffect(() => {
     async function fetchSlots() {
-      if (step !== "datetime" && step !== "review") return;
+      // Só busca na etapa de data/horário. Na revisão NÃO busca de novo: isso apagava o horário escolhido
+      // e a confirmação chegava sem horário ("Todos os campos obrigatórios devem ser preenchidos").
+      if (step !== "datetime") return;
       if (!companyId || !selectedProfessionalId || !selectedDate || !activeService) return;
 
       setLoadingSlots(true);
-      setSelectedTime("");
       setIsDayOff(false);
 
       try {
@@ -335,12 +353,17 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
         if (data.dayAgenda && !data.dayAgenda.isOpen) {
           setIsDayOff(true);
           setAvailableSlots([]);
+          setSelectedTime("");
         } else {
-          setAvailableSlots(data.slots || []);
+          const slots: string[] = data.slots || [];
+          setAvailableSlots(slots);
+          // Mantém o horário escolhido se ele continua livre (ex.: voltou da revisão); senão limpa
+          setSelectedTime((prev) => (prev && slots.includes(prev) ? prev : ""));
         }
       } catch (err) {
         console.error("Erro ao buscar slots:", err);
         setAvailableSlots([]);
+        setSelectedTime("");
       } finally {
         setLoadingSlots(false);
       }

@@ -48,6 +48,15 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       }
+      if (
+        rpcError.message.includes("SERVICO_NAO_ENCONTRADO") ||
+        rpcError.message.includes("PROFISSIONAL_NAO_ENCONTRADO")
+      ) {
+        return NextResponse.json(
+          { error: "Serviço ou profissional indisponível no momento. Atualize a página e tente novamente." },
+          { status: 409 }
+        );
+      }
       throw rpcError;
     }
 

@@ -142,6 +142,25 @@ export default function BeautyAgendaPage() {
   // Salvar Procedimento / Serviço — devolve o id para o modal gravar a ficha técnica
   async function handleSaveService(data: Partial<BeautyService>): Promise<string | void> {
     if (!selectedCompany) return;
+    try {
+      return await saveServiceRow(data);
+    } catch (err: any) {
+      // Sem a migration 049 o banco não tem os campos de retorno: salva o resto e avisa
+      if (/return_(mode|cycle_days)/.test(err?.message || "")) {
+        const { return_mode, return_cycle_days, ...rest } = data;
+        const id = await saveServiceRow(rest);
+        setFeedback({
+          type: "error",
+          message: `Serviço "${data.name}" salvo, mas sem o ciclo de retorno: rode a migration 049 no Supabase.`,
+        });
+        return id;
+      }
+      throw err;
+    }
+  }
+
+  async function saveServiceRow(data: Partial<BeautyService>): Promise<string | void> {
+    if (!selectedCompany) return;
     let savedId: string;
     if (editingService) {
       const { error } = await supabase

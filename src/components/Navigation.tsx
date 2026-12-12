@@ -8,6 +8,8 @@ import CompanySwitcher from "@/components/CompanySwitcher";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
 
+const SIDEBAR_STORAGE_KEY = "oeco.sidebar.collapsed";
+
 export default function Navigation({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -17,6 +19,38 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
     useCompany();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [needsPasswordSet, setNeedsPasswordSet] = useState(false);
+
+  // Barra lateral do desktop: expandida (ícones + nomes) ou recolhida (só ícones).
+  // A escolha fica salva neste navegador.
+  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [sidebarReady, setSidebarReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      setIsCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1");
+    } catch {
+      // localStorage indisponível (modo privado restrito): fica expandida
+    }
+    // Só liga a animação depois de aplicar a preferência salva (evita "piscar" ao carregar)
+    const t = window.setTimeout(() => setSidebarReady(true), 50);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  function toggleSidebar() {
+    setIsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignora
+      }
+      return next;
+    });
+  }
+
+  function isActiveRoute(href: string) {
+    return pathname === href || pathname.startsWith(href + "/");
+  }
 
   // Verifica se o usuário atual precisa cadastrar sua senha (ex: usuário recém convidado)
   useEffect(() => {
@@ -74,8 +108,9 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
     ...(isModuleAccessible("beauty")
       ? [
           { href: "/beauty/agenda", label: "Agenda Salão", icon: "✂️" },
-          { href: "/beauty/comandas", label: "Comandas", icon: "🧾" },
+          { href: "/beauty/comandas", label: "Comandas", icon: "📝" },
           { href: "/beauty/comissoes", label: "Comissões", icon: "💈" },
+          { href: "/beauty/crm", label: "CRM Clientes", icon: "📇" },
           { href: "/beauty/calculadora", label: "Precificação", icon: "🧮" },
         ]
       : []),
@@ -213,7 +248,7 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
               </span>
 
               {navItems.map((item) => {
-                const isActive = pathname === item.href;
+                const isActive = isActiveRoute(item.href);
                 return (
                   <Link
                     key={item.href}
@@ -244,11 +279,37 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
         </div>
       )}
 
-      {/* SIDEBAR DESKTOP */}
-      <aside className="hidden md:flex fixed left-0 top-0 h-full w-64 bg-white border-r border-gray-200 flex-col z-40 print:hidden">
+      {/* SIDEBAR DESKTOP — expandida (ícones + nomes) ou recolhida (só ícones) */}
+      <aside
+        className={`hidden md:flex fixed left-0 top-0 h-full bg-white border-r border-gray-200 flex-col z-40 print:hidden ${
+          sidebarReady ? "transition-[width] duration-200" : ""
+        } ${isCollapsed ? "w-16" : "w-64"}`}
+      >
+        {/* Botão flutuante na borda: cada clique expande ou recolhe a barra */}
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={isCollapsed ? "Expandir menu" : "Recolher menu"}
+          title={isCollapsed ? "Expandir menu" : "Recolher menu (deixar só os ícones)"}
+          className="absolute -right-3.5 top-[50px] z-50 w-7 h-7 rounded-full bg-white border border-gray-300 shadow-sm text-gray-600 hover:text-white hover:bg-primary hover:border-primary flex items-center justify-center text-sm font-bold cursor-pointer transition-colors"
+        >
+          {isCollapsed ? "»" : "«"}
+        </button>
+
         {/* Logo / Nome no topo da sidebar */}
-        <div className="h-16 flex items-center px-6 border-b border-gray-200">
-          {wl.logoUrl ? (
+        <div
+          className={`h-16 flex items-center border-b border-gray-200 ${
+            isCollapsed ? "justify-center px-2" : "px-6"
+          }`}
+        >
+          {isCollapsed ? (
+            <span
+              className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center text-sm font-black"
+              title={wl.appName}
+            >
+              {wl.appName.charAt(0).toUpperCase()}
+            </span>
+          ) : wl.logoUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={wl.logoUrl}
@@ -256,23 +317,41 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
               className="h-8 object-contain"
             />
           ) : (
-            <span className="text-lg font-bold text-primary">{wl.appName}</span>
+            <span className="text-lg font-bold text-primary truncate">{wl.appName}</span>
           )}
         </div>
 
-        {/* Seletor de Empresa (Multi-Tenancy) */}
-        <div className="p-3 border-b border-gray-100 bg-slate-50/50">
-          <CompanySwitcher />
-        </div>
+        {/* Seletor de Empresa (Multi-Tenancy) — recolhida, vira um ícone que expande a barra */}
+        {isCollapsed ? (
+          <div className="p-2 border-b border-gray-100 bg-slate-50/50 flex justify-center">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title={`Empresa ativa: ${selectedCompany?.name || "nenhuma"} — clique para trocar`}
+              aria-label="Trocar empresa ativa"
+              className="w-10 h-10 rounded-xl hover:bg-slate-100 flex items-center justify-center text-lg cursor-pointer"
+            >
+              🏢
+            </button>
+          </div>
+        ) : (
+          <div className="p-3 border-b border-gray-100 bg-slate-50/50">
+            <CompanySwitcher />
+          </div>
+        )}
 
-        <nav className="flex-1 py-3 overflow-y-auto">
+        <nav className="flex-1 py-3 overflow-y-auto overflow-x-hidden">
           {navItems.map((item) => {
-            const isActive = pathname === item.href;
+            const isActive = isActiveRoute(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`relative flex items-center gap-3 px-5 py-2.5 mx-2 rounded-xl text-sm transition-all duration-150 ${
+                title={isCollapsed ? item.label : undefined}
+                aria-label={item.label}
+                className={`relative flex items-center mx-2 py-2.5 rounded-xl text-sm transition-all duration-150 ${
+                  isCollapsed ? "justify-center" : "gap-3 px-5"
+                } ${
                   isActive
                     ? "text-primary font-bold bg-[#2C1810]/[0.12]"
                     : "text-gray-500 font-medium hover:text-[#2C1810] hover:bg-[#2C1810]/[0.06]"
@@ -285,9 +364,9 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
                 <span className={`transition-all duration-150 ${isActive ? "text-xl" : "text-lg opacity-70"}`}>
                   {item.icon}
                 </span>
-                <span>{item.label}</span>
+                {!isCollapsed && <span className="truncate">{item.label}</span>}
                 {/* Ponto indicador direito */}
-                {isActive && (
+                {!isCollapsed && isActive && (
                   <span className="ml-auto w-1.5 h-1.5 rounded-full bg-primary/50" />
                 )}
               </Link>
@@ -297,39 +376,47 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
       </aside>
 
       {/* Conteúdo Principal */}
-      <main className="md:ml-64 pb-20 md:pb-8 min-h-screen print:ml-0 print:pb-0 print:min-h-0">
+      <main
+        className={`pb-20 md:pb-8 min-h-screen print:ml-0 print:pb-0 print:min-h-0 ${
+          sidebarReady ? "md:transition-[margin] md:duration-200" : ""
+        } ${isCollapsed ? "md:ml-16" : "md:ml-64"}`}
+      >
         {children}
       </main>
 
-      {/* BOTTOM NAVIGATION MINIMALISTA NO MOBILE (3 ATALHOS ESSENCIAIS) */}
+      {/* BOTTOM NAVIGATION NO MOBILE: Dashboard • Módulos (abre a gaveta) • Configurações */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center h-16 z-30 print:hidden shadow-lg">
         {/* 1. Dashboard */}
         <Link
           href="/dashboard"
           className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all ${
-            pathname === "/dashboard" ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
+            isActiveRoute("/dashboard") ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
           }`}
         >
           <span className="text-xl">📊</span>
           <span className="text-[10px]">Dashboard</span>
         </Link>
 
-        {/* 2. Transações / Extrato */}
-        <Link
-          href="/transactions"
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all ${
-            pathname === "/transactions" ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
+        {/* 2. Módulos — abre a gaveta com todos os módulos habilitados */}
+        <button
+          type="button"
+          onClick={() => setIsMobileMenuOpen(true)}
+          aria-label="Abrir lista de módulos"
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all cursor-pointer ${
+            isMobileMenuOpen ? "text-primary font-bold" : "text-gray-500 hover:text-gray-700"
           }`}
         >
-          <span className="text-xl">📋</span>
-          <span className="text-[10px]">Transações</span>
-        </Link>
+          <span className="w-10 h-7 rounded-full bg-primary/10 text-primary flex items-center justify-center text-lg">
+            ☰
+          </span>
+          <span className="text-[10px] font-semibold">Módulos</span>
+        </button>
 
         {/* 3. Configurações */}
         <Link
           href="/settings"
           className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all ${
-            pathname === "/settings" ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
+            isActiveRoute("/settings") ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
           }`}
         >
           <span className="text-xl">⚙️</span>
