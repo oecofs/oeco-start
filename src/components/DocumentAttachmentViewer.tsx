@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { useSignedStorageUrl } from "@/lib/storage/signedUrl";
 
 interface DocumentAttachmentViewerProps {
   url: string;
@@ -8,7 +9,21 @@ interface DocumentAttachmentViewerProps {
   amount?: number;
 }
 
-export default function DocumentAttachmentViewer({
+// A pasta do Storage é privada: primeiro gera o link temporário, depois exibe.
+export default function DocumentAttachmentViewer(props: DocumentAttachmentViewerProps) {
+  const signedUrl = useSignedStorageUrl(props.url);
+  if (!signedUrl) {
+    return (
+      <div className="py-12 flex flex-col items-center justify-center space-y-3 text-gray-500">
+        <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium">Carregando documento...</p>
+      </div>
+    );
+  }
+  return <DocumentAttachmentContent {...props} url={signedUrl} />;
+}
+
+function DocumentAttachmentContent({
   url,
   description,
 }: DocumentAttachmentViewerProps) {
