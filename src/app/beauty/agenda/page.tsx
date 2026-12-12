@@ -20,7 +20,7 @@ import AppointmentDetailsModal from "@/components/beauty/AppointmentDetailsModal
 import ScheduleSettingsModal from "@/components/beauty/ScheduleSettingsModal";
 import CatalogListModal from "@/components/beauty/CatalogListModal";
 import { copyServiceMaterialsToOrderItem } from "@/lib/beauty/materials";
-import { round2 } from "@/lib/beauty/commission";
+import { round2, resolveCommissionPct } from "@/lib/beauty/commission";
 
 export default function BeautyAgendaPage() {
   const { selectedCompany, isModuleAccessible, isMaster } = useCompany();
@@ -272,10 +272,9 @@ export default function BeautyAgendaPage() {
       // 2. Se o agendamento tem serviço, já insere como item da comanda
       if (appt.service_id) {
         const servPrice = Number(appt.service?.price || 0);
-        const commPct = Number(
-          appt.service?.default_commission_pct ||
-            appt.professional?.default_commission_pct ||
-            50
+        const commPct = resolveCommissionPct(
+          appt.service?.default_commission_pct,
+          appt.professional?.default_commission_pct
         );
         const profAmount = round2((servPrice * commPct) / 100);
         const salonAmount = round2(servPrice - profAmount);

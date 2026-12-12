@@ -11,7 +11,7 @@ import {
 } from "@/types/beauty";
 import { InventoryItem } from "@/types/inventory";
 import { copyServiceMaterialsToOrderItem, consumeOrderMaterials } from "@/lib/beauty/materials";
-import { paymentLabel } from "@/lib/beauty/commission";
+import { paymentLabel, resolveCommissionPct } from "@/lib/beauty/commission";
 
 interface ComandaDetailsModalProps {
   isOpen: boolean;
@@ -145,9 +145,9 @@ export default function ComandaDetailsModal({
     const serv = services.find((s) => s.id === selectedServiceId);
     if (serv) {
       setServicePrice(String(serv.price || 0));
-      // Prioriza comissão do profissional ou default do serviço
+      // Regra única: % do serviço > % do profissional > 50
       const prof = professionals.find((p) => p.id === selectedProfId);
-      const comm = prof ? prof.default_commission_pct : (serv.default_commission_pct ?? 50);
+      const comm = resolveCommissionPct(serv.default_commission_pct, prof?.default_commission_pct);
       setServiceCommissionPct(String(comm));
     }
   }, [selectedServiceId, selectedProfId, services, professionals]);

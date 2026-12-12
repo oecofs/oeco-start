@@ -28,6 +28,14 @@ export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/** % de comissão do serviço: a do serviço (0 conta como preenchido) > a do profissional > 50. */
+export function resolveCommissionPct(
+  servicePct: number | null | undefined,
+  professionalPct: number | null | undefined
+): number {
+  return Number(servicePct ?? professionalPct ?? 50);
+}
+
 export function formatBRL(n: number): string {
   return (Number(n) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
