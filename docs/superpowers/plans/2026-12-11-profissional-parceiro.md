@@ -14,7 +14,7 @@
 
 - Respostas e textos de tela em português do Brasil, linguagem simples.
 - Migrations: idempotentes, rodadas **à mão** pelo dono no Supabase → SQL Editor. O executor **não** tem acesso ao banco: entrega o SQL e pede ao dono para rodar e colar o resultado. Nunca ler `.env.local`.
-- Numeração: `056_beauty_professional_role.sql` e `057_beauty_professional_functions.sql`. A `055_private_storage_buckets.sql` é de **outro trabalho em andamento** na mesma pasta (arquivos de storage/`signedUrl`/obras/payables não commitados): **não editar nem commitar** esses arquivos; sempre `git add` com caminhos explícitos. A 056 só roda **depois** da 055.
+- Numeração: `056_fix_open_rls_policies.sql` (correção de segurança achada na auditoria), `057_beauty_professional_role.sql` e `058_beauty_professional_functions.sql`. A 055 já está no ar. Há trabalho de outras pessoas não commitado na pasta (storage/`signedUrl`/obras/payables/specs de 12/12): **não editar nem commitar**; sempre `git add` com caminhos explícitos.
 - Toda função `pro_*`: `SECURITY DEFINER`, `SET search_path = public`, `REVOKE ALL ... FROM PUBLIC, anon`, `GRANT EXECUTE ... TO authenticated`; nunca aceita `professional_id` como parâmetro.
 - Erros de função: `RAISE EXCEPTION` com códigos em MAIÚSCULAS (`NAO_E_PROFISSIONAL`, `HORARIO_INDISPONIVEL`, `HORARIO_BLOQUEADO`, `SERVICO_NAO_ENCONTRADO`, `AGENDAMENTO_NAO_ENCONTRADO`, `COMANDA_NAO_DISPONIVEL`, `ITEM_NAO_ENCONTRADO`, `CLIENTE_NAO_ENCONTRADO`, `STATUS_INVALIDO`), traduzidos na tela em `translateRpcError` (`src/lib/beauty/commission.ts:299`).
 - "Hoje" = data em `America/Sao_Paulo`.
@@ -66,10 +66,10 @@ describe("resolveCommissionPct", () => {
 
 ---
 
-### Task 2: Banco fechado por padrão para o profissional (migration 056)
+### Task 2: Banco fechado por padrão para o profissional (migration 057)
 
 **Files:**
-- Create: `supabase/migrations/056_beauty_professional_role.sql`
+- Create: `supabase/migrations/057_beauty_professional_role.sql`
 - Create: `supabase/tests/professional_role_check.sql`
 - Create: `supabase/tests/professional_audit.sql`
 
@@ -77,19 +77,19 @@ describe("resolveCommissionPct", () => {
 - Produces (banco): papel `'professional'`; `beauty_professionals.can_view_client_phone BOOLEAN NOT NULL DEFAULT false`; `beauty_orders.opened_by_professional_id UUID REFERENCES beauty_professionals(id) ON DELETE SET NULL`; índice único `ux_beauty_professionals_company_user ON beauty_professionals(company_id, user_id) WHERE user_id IS NOT NULL`; `has_company_access` nega quando o papel do usuário na empresa é `professional`; `storage_company_access(TEXT)` idem.
 - Produces (teste): `supabase/tests/professional_role_check.sql` roda tudo em `BEGIN … ROLLBACK`, cria fixtures (2 empresas: Salão A e MEI B; usuários admin_a, operador_a, prof1 (professional em A e admin em B), prof2 (professional em A), outsider), e termina com `SELECT 'TODOS OS TESTES PASSARAM'`. Cada verificação é um bloco `DO` que faz `RAISE EXCEPTION 'FALHOU: <descrição>'`. Personificação: `SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', json_build_object('sub', <uid>, 'role', 'authenticated')::text, true);` e `RESET ROLE` para voltar a criar fixtures. Tasks 3 e 4 acrescentam blocos a este arquivo.
 
-- [ ] **Step 1: Auditoria** — escrever `professional_audit.sql` com: (a) `pg_policies` cujo `qual`/`with_check` cita `user_companies` ou `company_id IS NULL`; (b) funções `prosecdef` cujo `prosrc` cita `user_companies` sem `has_company_access`; (c) contagem de linhas com `company_id IS NULL` em `receivables, payables, transactions, bank_accounts, categories` e nas tabelas de obras/cartões/NFS-e com política `company_id IS NULL OR`. Dono roda e cola o resultado. **Se (c) tiver linhas > 0, parar e perguntar ao dono** (são visíveis a qualquer login hoje). Cada item de (a)/(b) que dê acesso a dados da empresa a qualquer membro entra na 056 com exclusão do papel `professional`.
+- [ ] **Step 1: Auditoria** — escrever `professional_audit.sql` com: (a) `pg_policies` cujo `qual`/`with_check` cita `user_companies` ou `company_id IS NULL`; (b) funções `prosecdef` cujo `prosrc` cita `user_companies` sem `has_company_access`; (c) contagem de linhas com `company_id IS NULL` em `receivables, payables, transactions, bank_accounts, categories` e nas tabelas de obras/cartões/NFS-e com política `company_id IS NULL OR`. Dono roda e cola o resultado. **Se (c) tiver linhas > 0, parar e perguntar ao dono** (são visíveis a qualquer login hoje). Cada item de (a)/(b) que dê acesso a dados da empresa a qualquer membro entra na 057 com exclusão do papel `professional`.
 - [ ] **Step 2: Teste que falha** — no script: como prof1 no Salão A, `SELECT count(*)` em `receivables, payables, transactions, beauty_orders, beauty_order_items, beauty_appointments, beauty_commission_settlements, customers, beauty_crm_contacts, inventory_items` = 0; como prof1 no MEI B, vê o `receivables` de B; como admin_a e operador_a, veem os dados de A; como outsider, nada; prof1 lê a própria linha de `user_companies` e a linha da empresa A em `companies`; prof1 **não** consegue `INSERT` em `receivables` de A.
-- [ ] **Step 3:** Dono roda o script **antes** da 056 → falha no CHECK de papel (ou em "prof1 vê receivables").
-- [ ] **Step 4: Escrever a 056** — CHECK de papel com `professional`; colunas e índice; `has_company_access` = definição atual de 008/009 com, logo após o ramo `is_master`, `IF EXISTS (SELECT 1 FROM user_companies WHERE user_id = p_user_id AND company_id = p_company_id AND role = 'professional') THEN RETURN FALSE; END IF;` (o ramo `p_company_id IS NULL` fica como está; ver Step 1); `storage_company_access` exclui `role = 'professional'`; correções vindas da auditoria.
-- [ ] **Step 5:** Dono roda a 056 e depois o script → `TODOS OS TESTES PASSARAM`.
-- [ ] **Step 6: Commit** `feat(beauty): papel profissional parceiro fechado por padrao no banco (056)`.
+- [ ] **Step 3:** Dono roda o script **antes** da 057 → falha no CHECK de papel (ou em "prof1 vê receivables").
+- [ ] **Step 4: Escrever a 057** — CHECK de papel com `professional`; colunas e índice; `has_company_access` = definição atual de 008/009 com, logo após o ramo `is_master`, `IF EXISTS (SELECT 1 FROM user_companies WHERE user_id = p_user_id AND company_id = p_company_id AND role = 'professional') THEN RETURN FALSE; END IF;` (o ramo `p_company_id IS NULL` fica como está; ver Step 1); `storage_company_access` exclui `role = 'professional'`; correções vindas da auditoria.
+- [ ] **Step 5:** Dono roda a 057 e depois o script → `TODOS OS TESTES PASSARAM`.
+- [ ] **Step 6: Commit** `feat(beauty): papel profissional parceiro fechado por padrao no banco (057)`.
 
 ---
 
-### Task 3: Funções de leitura do profissional (migration 057, parte 1)
+### Task 3: Funções de leitura do profissional (migration 058, parte 1)
 
 **Files:**
-- Create: `supabase/migrations/057_beauty_professional_functions.sql`
+- Create: `supabase/migrations/058_beauty_professional_functions.sql`
 - Modify: `supabase/tests/professional_role_check.sql`
 - Modify: `src/types/beauty.ts` (tipos de retorno abaixo)
 
@@ -107,16 +107,16 @@ describe("resolveCommissionPct", () => {
 
 - [ ] **Step 1: Testes que falham** — fixtures: serviços, cliente X atendido só por prof2, cliente Y atendido por prof1, agendamentos/bloqueios de prof1 e prof2, comanda fechada com item de prof1 e de prof2, acerto de prof1. Asserções: `pro_my_agenda` de prof1 não traz nada de prof2; telefone de Y = `NULL` com `can_view_client_phone=false` e preenchido com `true`; `pro_search_customers('X')` de prof1 = 0 linhas; `pro_my_orders` de prof1 não traz item de prof2; `pro_my_statement` de prof1 não traz acerto de prof2; operador_a chamando qualquer `pro_*` → `NAO_E_PROFISSIONAL`; prof1 com cadastro `is_active=false` → `NAO_E_PROFISSIONAL`; prof1 sem linha em `user_companies` (removido) → `NAO_E_PROFISSIONAL`.
 - [ ] **Step 2:** Dono roda → falha (funções não existem).
-- [ ] **Step 3:** Escrever as funções na 057 e os tipos TS.
-- [ ] **Step 4:** Dono roda a 057 e o script → `TODOS OS TESTES PASSARAM`.
-- [ ] **Step 5: Commit** `feat(beauty): funcoes de leitura do profissional parceiro (057)`.
+- [ ] **Step 3:** Escrever as funções na 058 e os tipos TS.
+- [ ] **Step 4:** Dono roda a 058 e o script → `TODOS OS TESTES PASSARAM`.
+- [ ] **Step 5: Commit** `feat(beauty): funcoes de leitura do profissional parceiro (058)`.
 
 ---
 
-### Task 4: Funções de escrita do profissional (migration 057, parte 2)
+### Task 4: Funções de escrita do profissional (migration 058, parte 2)
 
 **Files:**
-- Modify: `supabase/migrations/057_beauty_professional_functions.sql`
+- Modify: `supabase/migrations/058_beauty_professional_functions.sql`
 - Modify: `supabase/tests/professional_role_check.sql`
 
 **Interfaces:**
@@ -131,8 +131,8 @@ describe("resolveCommissionPct", () => {
 - [ ] **Step 1: Testes que falham** — prof1: cria agendamento em horário livre (ok), em cima de outro dele (`HORARIO_INDISPONIVEL`), em cima de bloqueio (`HORARIO_BLOQUEADO`); muda status de agendamento de prof2 (`AGENDAMENTO_NAO_ENCONTRADO`); cria cliente novo com telefone de Y existente → agendamento liga a Y sem criar outro cliente; abre comanda a partir de agendamento → item com comissão pela regra (serviço com 30% → 30; sem % e prof com 60 → 60); lança em comanda aberta hoje pela recepção (ok); em comanda fechada e em comanda `open` de ontem aberta pela recepção (`COMANDA_NAO_DISPONIVEL`); remove item de prof2 (`ITEM_NAO_ENCONTRADO`); remove item dele já `settled` (recusado); `total_amount` da comanda confere após lançar e remover.
 - [ ] **Step 2:** Dono roda → falha.
 - [ ] **Step 3:** Implementar.
-- [ ] **Step 4:** Dono roda a 057 (é idempotente, `CREATE OR REPLACE`) e o script → `TODOS OS TESTES PASSARAM`.
-- [ ] **Step 5: Commit** `feat(beauty): agenda, bloqueios e comandas do profissional parceiro (057)`.
+- [ ] **Step 4:** Dono roda a 058 (é idempotente, `CREATE OR REPLACE`) e o script → `TODOS OS TESTES PASSARAM`.
+- [ ] **Step 5: Commit** `feat(beauty): agenda, bloqueios e comandas do profissional parceiro (058)`.
 
 ---
 
