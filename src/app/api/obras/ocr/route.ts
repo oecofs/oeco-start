@@ -27,10 +27,15 @@ export async function POST(request: Request) {
     // Se houver chave do Gemini configurada, usamos IA Vision para extração precisa
     if (apiKey) {
       try {
-        const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, "");
+        const mimeMatch = imageBase64.match(/^data:([^;]+);base64,/);
+        const mimeType =
+          mimeMatch && ["image/jpeg", "image/png", "application/pdf"].includes(mimeMatch[1])
+            ? mimeMatch[1]
+            : "image/jpeg";
+        const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, "");
 
         const prompt = `Você é um leitor especialista em Notas Fiscais (NFC-e, DANFE), Recibos de Material de Construção e Comprovantes Pix/Bancários do Brasil.
-Analise a imagem deste documento/recibo e retorne ESTRITAMENTE um objeto JSON válido (sem blocos markdown adicionais) com os seguintes campos:
+Analise este documento/recibo (foto ou PDF) e retorne ESTRITAMENTE um objeto JSON válido (sem blocos markdown adicionais) com os seguintes campos:
 {
   "valor": <número decimal do valor total, ex: 1540.50>,
   "data": "<data da compra no formato YYYY-MM-DD, ou null se ilegível>",
@@ -54,7 +59,7 @@ Se algum campo não estiver claro, faça a melhor inferência possível ou deixe
                     { text: prompt },
                     {
                       inlineData: {
-                        mimeType: "image/jpeg",
+                        mimeType,
                         data: cleanBase64,
                       },
                     },

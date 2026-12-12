@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
 import ObrasBackButton from "@/components/obras/ObrasBackButton";
+import { useSignedStorageUrls } from "@/lib/storage/signedUrl";
 
 interface ObraDetails {
   id: string;
@@ -416,6 +417,9 @@ export default function ObraDetalhesPage() {
     return val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   }
 
+  // Links temporários dos comprovantes (a pasta do Storage é privada)
+  const fotosAssinadas = useSignedStorageUrls(transacoes.map((t) => t.foto_url));
+
   if (loading) {
     return (
       <div className="text-center py-20 text-gray-500 font-semibold animate-pulse">
@@ -458,6 +462,7 @@ export default function ObraDetalhesPage() {
   const saldoAFaturar = Math.max(0, valorTotalContrato - totalReceitas);
   const lucroObra = totalReceitas - totalDespesas;
   const fotosComprovantes = transacoes.filter((t) => !!t.foto_url);
+  const isPdf = (url?: string | null) => !!url && url.toLowerCase().endsWith(".pdf");
 
   return (
     <div className="space-y-6">
@@ -840,7 +845,7 @@ export default function ObraDetalhesPage() {
                             onClick={() => setPreviewPhotoUrl(t.foto_url!)}
                             className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold hover:underline inline-flex items-center gap-1"
                           >
-                            📸 Ver Nota
+                            {isPdf(t.foto_url) ? "📄" : "📸"} Ver Nota
                           </button>
                         )}
                       </div>
@@ -983,12 +988,19 @@ export default function ObraDetalhesPage() {
                     onClick={() => setPreviewPhotoUrl(item.foto_url!)}
                     className="cursor-pointer overflow-hidden relative"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={item.foto_url}
-                      alt={item.descricao}
-                      className="w-full h-36 object-cover group-hover:scale-105 transition-transform duration-200"
-                    />
+                    {isPdf(item.foto_url) ? (
+                      <div className="w-full h-36 bg-red-50 flex flex-col items-center justify-center text-red-700">
+                        <span className="text-4xl">📄</span>
+                        <span className="text-xs font-black mt-1">PDF</span>
+                      </div>
+                    ) : (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={fotosAssinadas[item.foto_url!]}
+                        alt={item.descricao}
+                        className="w-full h-36 object-cover group-hover:scale-105 transition-transform duration-200"
+                      />
+                    )}
                     <span className="absolute top-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded font-bold">
                       {item.tipo === "despesa" ? "💸 Despesa" : "💰 Receita"}
                     </span>
@@ -1144,12 +1156,27 @@ export default function ObraDetalhesPage() {
               </button>
             </div>
             <div className="max-h-[65vh] overflow-auto flex items-center justify-center bg-black/5 p-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={previewPhotoUrl}
-                alt="Comprovante"
-                className="max-h-[60vh] object-contain rounded-xl"
-              />
+              {isPdf(previewPhotoUrl) ? (
+                <div className="py-10 flex flex-col items-center gap-3 text-center">
+                  <span className="text-5xl">📄</span>
+                  <p className="text-sm font-bold text-gray-800">Comprovante em PDF</p>
+                  <a
+                    href={fotosAssinadas[previewPhotoUrl]}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2.5 min-h-[44px] inline-flex items-center rounded-xl bg-[#2C1810] text-white text-xs font-bold hover:bg-black transition-colors"
+                  >
+                    Abrir PDF em nova aba
+                  </a>
+                </div>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={fotosAssinadas[previewPhotoUrl]}
+                  alt="Comprovante"
+                  className="max-h-[60vh] object-contain rounded-xl"
+                />
+              )}
             </div>
 
             {(() => {

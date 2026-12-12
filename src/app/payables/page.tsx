@@ -12,6 +12,7 @@ import MonthSelector from "@/components/MonthSelector";
 import SuppliersManager from "@/components/SuppliersManager";
 import SupplierFinancialProfileDrawer from "@/components/SupplierFinancialProfileDrawer";
 import { uploadFinancialDocument } from "@/lib/storage/attachments";
+import { useSignedStorageUrl } from "@/lib/storage/signedUrl";
 import AudioTransactionModal from "@/components/AudioTransactionModal";
 import ListFilterBar from "@/components/finance/ListFilterBar";
 import { matchesSearch, parseSearchAmount, useUrlFilters } from "@/lib/finance/listSearch";
@@ -161,6 +162,8 @@ export default function PayablesPage() {
 
   // Modal de Visualização de Anexo
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  // Link temporário do anexo (a pasta do Storage é privada)
+  const previewSrc = useSignedStorageUrl(previewUrl) ?? undefined;
 
   // Perfil 360° do Fornecedor
   const [profileDrawerSupplier, setProfileDrawerSupplier] = useState<Supplier | null>(null);
@@ -194,6 +197,7 @@ export default function PayablesPage() {
       supabase
         .from("categories")
         .select("id, name, parent_id")
+        .eq("company_id", currentCompId)
         .eq("type", "expense")
         .order("sort_order", { ascending: true }),
       supabase
@@ -2088,10 +2092,10 @@ export default function PayablesPage() {
             {/* Corpo com Scroll */}
             <div className="flex-1 overflow-y-auto overscroll-contain p-2 sm:p-4 flex items-center justify-center bg-gray-50">
               {previewUrl.endsWith(".pdf") ? (
-                <iframe src={previewUrl} className="w-full h-[60vh] rounded-lg border border-gray-200 bg-white" />
+                <iframe src={previewSrc} className="w-full h-[60vh] rounded-lg border border-gray-200 bg-white" />
               ) : (
                 <img
-                  src={previewUrl}
+                  src={previewSrc}
                   alt="Comprovante"
                   className="max-h-[60vh] max-w-full object-contain rounded-lg shadow-sm"
                 />
@@ -2101,7 +2105,7 @@ export default function PayablesPage() {
             {/* Footer Fixo */}
             <div className="p-3.5 sm:p-4 border-t border-gray-100 bg-gray-50/90 shrink-0 flex items-center justify-end gap-2">
               <a
-                href={previewUrl}
+                href={previewSrc}
                 target="_blank"
                 rel="noreferrer"
                 className="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold px-4 py-2 rounded-xl min-h-[44px] flex items-center justify-center"

@@ -37,6 +37,7 @@ function RegistrarDespesaContent() {
   const { selectedCompany } = useCompany();
   const supabase = createClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const arquivoInputRef = useRef<HTMLInputElement>(null);
 
   // Estados de dados
   const [obras, setObras] = useState<ObraOption[]>([]);
@@ -148,8 +149,30 @@ function RegistrarDespesaContent() {
     setFeedback(null);
 
     try {
-      const { blob, base64 } = await compressImage(file, 1600, 1600, 0.8);
-      setCompressedBlob(blob);
+      let base64: string;
+      if (file.type === "application/pdf") {
+        // PDF vai direto para a IA, sem compressão. Limite de 3 MB por causa
+        // do tamanho máximo de envio aceito pela Vercel (~4,5 MB em base64).
+        if (file.size > 3 * 1024 * 1024) {
+          setPhotoFile(null);
+          setFeedback({
+            type: "error",
+            message: "Este PDF passa de 3 MB. Envie um arquivo menor ou uma foto do comprovante.",
+          });
+          return;
+        }
+        base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        setCompressedBlob(file);
+      } else {
+        const compressed = await compressImage(file, 1600, 1600, 0.8);
+        base64 = compressed.base64;
+        setCompressedBlob(compressed.blob);
+      }
       setPhotoPreview(base64);
 
       const res = await fetch("/api/obras/ocr", {
@@ -293,7 +316,8 @@ function RegistrarDespesaContent() {
       let uploadedPhotoUrl = null;
 
       if (compressedBlob) {
-        const fileExt = "jpg";
+        const isPdf = compressedBlob.type === "application/pdf";
+        const fileExt = isPdf ? "pdf" : "jpg";
         const fileName = `${selectedCompany.id}/${Date.now()}_${Math.random()
           .toString(36)
           .substring(2, 9)}.${fileExt}`;
@@ -301,7 +325,7 @@ function RegistrarDespesaContent() {
         const { error: uploadError } = await supabase.storage
           .from("comprovantes_obras")
           .upload(fileName, compressedBlob, {
-            contentType: "image/jpeg",
+            contentType: isPdf ? "application/pdf" : "image/jpeg",
             upsert: false,
           });
 
@@ -366,6 +390,7 @@ function RegistrarDespesaContent() {
         setOcrSuccessMsg(null);
         setFeedback(null);
         if (fileInputRef.current) fileInputRef.current.value = "";
+        if (arquivoInputRef.current) arquivoInputRef.current.value = "";
       }, 1500);
     } catch (err: any) {
       setFeedback({
@@ -399,13 +424,22 @@ function RegistrarDespesaContent() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-900 font-bold text-xs sm:text-sm transition-all shadow-2xs"
-        >
-          <span>📸</span> Anexar Comprovante
-        </button>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-900 font-bold text-xs sm:text-sm transition-all shadow-2xs"
+          >
+            <span>📸</span> Tirar Foto
+          </button>
+          <button
+            type="button"
+            onClick={() => arquivoInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-900 font-bold text-xs sm:text-sm transition-all shadow-2xs"
+          >
+            <span>📁</span> Escolher Arquivo
+          </button>
+        </div>
       </div>
 
       <input
@@ -413,6 +447,13 @@ function RegistrarDespesaContent() {
         type="file"
         accept="image/*"
         capture="environment"
+        onChange={handlePhotoCapture}
+        className="hidden"
+      />
+      <input
+        ref={arquivoInputRef}
+        type="file"
+        accept="image/*,application/pdf"
         onChange={handlePhotoCapture}
         className="hidden"
       />
@@ -442,7 +483,7 @@ function RegistrarDespesaContent() {
         <div className="bg-white rounded-2xl p-4 border border-gray-200 shadow-2xs space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
-              <span>🖼️</span> Foto do Comprovante
+              <span>{photoFile?.type === "application/pdf" ? "📄" : "🖼️"}</span> Comprovante
             </span>
             <button
               type="button"
@@ -453,20 +494,28 @@ function RegistrarDespesaContent() {
                 setOcrRaw(null);
                 setOcrSuccessMsg(null);
                 if (fileInputRef.current) fileInputRef.current.value = "";
+                if (arquivoInputRef.current) arquivoInputRef.current.value = "";
               }}
               className="text-xs font-semibold text-red-600 hover:underline"
             >
-              Remover Foto
+              Remover
             </button>
           </div>
 
           <div className="flex gap-4 items-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={photoPreview}
-              alt="Comprovante"
-              className="w-20 h-20 object-cover rounded-xl border border-gray-200"
-            />
+            {photoFile?.type === "application/pdf" ? (
+              <div className="w-20 h-20 shrink-0 rounded-xl border border-gray-200 bg-red-50 flex flex-col items-center justify-center text-red-700">
+                <span className="text-2xl">📄</span>
+                <span className="text-[10px] font-black">PDF</span>
+              </div>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={photoPreview}
+                alt="Comprovante"
+                className="w-20 h-20 object-cover rounded-xl border border-gray-200"
+              />
+            )}
             <div className="flex-1 text-xs text-gray-600">
               {ocrLoading ? (
                 <div className="flex items-center gap-2 text-gray-800 font-semibold animate-pulse">
@@ -477,7 +526,7 @@ function RegistrarDespesaContent() {
                   {ocrSuccessMsg}
                 </div>
               ) : (
-                <p>Foto anexada com sucesso.</p>
+                <p>Comprovante anexado com sucesso.</p>
               )}
             </div>
           </div>
