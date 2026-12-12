@@ -84,6 +84,15 @@ INSERT INTO beauty_crm_contacts (company_id, customer_key, customer_id, customer
 INSERT INTO inventory_items (company_id, name) VALUES
   ('a0000000-0000-4000-8000-00000000000a', 'TESTE Shampoo');
 
+INSERT INTO ops_client_vault (company_id, title, username, encrypted_password) VALUES
+  ('a0000000-0000-4000-8000-00000000000a', 'TESTE Banco', 'teste', 'TESTE-cifrado');
+
+INSERT INTO ops_tasks (company_id, title) VALUES
+  ('a0000000-0000-4000-8000-00000000000a', 'TESTE tarefa');
+
+INSERT INTO ops_company_contracts (company_id) VALUES
+  ('a0000000-0000-4000-8000-00000000000a');
+
 INSERT INTO storage.buckets (id, name, public) VALUES ('financial_docs', 'financial_docs', false)
   ON CONFLICT (id) DO NOTHING;
 INSERT INTO storage.objects (bucket_id, name) VALUES
@@ -103,7 +112,8 @@ DECLARE
 BEGIN
   FOREACH v_table IN ARRAY ARRAY['receivables', 'payables', 'transactions', 'beauty_orders',
     'beauty_order_items', 'beauty_appointments', 'beauty_commission_settlements',
-    'customers', 'beauty_crm_contacts', 'inventory_items']
+    'customers', 'beauty_crm_contacts', 'inventory_items',
+    'ops_client_vault', 'ops_tasks', 'ops_company_contracts']
   LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE company_id = $1', v_table)
       INTO v_count USING 'a0000000-0000-4000-8000-00000000000a'::uuid;
@@ -145,7 +155,21 @@ END $$;
 DO $$
 DECLARE
   v_inseriu BOOLEAN := false;
+  v_linhas BIGINT;
 BEGIN
+  UPDATE receivables SET description = 'TESTE invasão'
+  WHERE company_id = 'a0000000-0000-4000-8000-00000000000a';
+  GET DIAGNOSTICS v_linhas = ROW_COUNT;
+  IF v_linhas > 0 THEN
+    RAISE EXCEPTION 'FALHOU: prof1 (profissional) alterou % conta(s) a receber do Salão A', v_linhas;
+  END IF;
+
+  DELETE FROM payables WHERE company_id = 'a0000000-0000-4000-8000-00000000000a';
+  GET DIAGNOSTICS v_linhas = ROW_COUNT;
+  IF v_linhas > 0 THEN
+    RAISE EXCEPTION 'FALHOU: prof1 (profissional) apagou % conta(s) a pagar do Salão A', v_linhas;
+  END IF;
+
   BEGIN
     INSERT INTO receivables (company_id, client_name, description, amount, due_date, month_ref)
     VALUES ('a0000000-0000-4000-8000-00000000000a', 'TESTE', 'TESTE invasão', 1.00, '2026-12-15', '2026-12');
@@ -194,7 +218,8 @@ DECLARE
 BEGIN
   FOREACH v_table IN ARRAY ARRAY['receivables', 'payables', 'transactions', 'beauty_orders',
     'beauty_order_items', 'beauty_appointments', 'beauty_commission_settlements',
-    'customers', 'beauty_crm_contacts', 'inventory_items']
+    'customers', 'beauty_crm_contacts', 'inventory_items',
+    'ops_client_vault', 'ops_tasks', 'ops_company_contracts']
   LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE company_id = $1', v_table)
       INTO v_count USING 'a0000000-0000-4000-8000-00000000000a'::uuid;
@@ -221,7 +246,8 @@ DECLARE
 BEGIN
   FOREACH v_table IN ARRAY ARRAY['receivables', 'payables', 'transactions', 'beauty_orders',
     'beauty_order_items', 'beauty_appointments', 'beauty_commission_settlements',
-    'customers', 'beauty_crm_contacts', 'inventory_items']
+    'customers', 'beauty_crm_contacts', 'inventory_items',
+    'ops_client_vault', 'ops_tasks', 'ops_company_contracts']
   LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE company_id = $1', v_table)
       INTO v_count USING 'a0000000-0000-4000-8000-00000000000a'::uuid;
@@ -244,7 +270,8 @@ DECLARE
 BEGIN
   FOREACH v_table IN ARRAY ARRAY['receivables', 'payables', 'transactions', 'beauty_orders',
     'beauty_order_items', 'beauty_appointments', 'beauty_commission_settlements',
-    'customers', 'beauty_crm_contacts', 'inventory_items']
+    'customers', 'beauty_crm_contacts', 'inventory_items',
+    'ops_client_vault', 'ops_tasks', 'ops_company_contracts']
   LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE company_id = ANY($1)', v_table)
       INTO v_count USING ARRAY['a0000000-0000-4000-8000-00000000000a', 'b0000000-0000-4000-8000-00000000000b']::uuid[];

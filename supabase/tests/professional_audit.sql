@@ -5,6 +5,8 @@
 -- a QUALQUER membro sem passar por has_company_access (o profissional
 -- passaria por eles). Cada achado que dê dados da empresa precisa excluir o
 -- papel 'professional' numa migration.
+-- No SQL editor do Supabase só aparece o resultado da última consulta: rode
+-- cada bloco (a), (b), (c) separadamente.
 -- =========================================================================
 
 -- (a) Políticas que olham user_companies direto ou liberam company_id IS NULL
