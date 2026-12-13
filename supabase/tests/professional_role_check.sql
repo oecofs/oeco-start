@@ -662,6 +662,24 @@ INSERT INTO beauty_service_materials (company_id, service_id, inventory_item_id,
 INSERT INTO customers (id, company_id, name, phone) VALUES
   ('e0000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Vera Lúcia', '11966660000');
 
+-- U: ligado a prof1 SÓ por item dele em comanda FECHADA (controle positivo da regra)
+INSERT INTO customers (id, company_id, name, phone) VALUES
+  ('e0000000-0000-4000-8000-000000000007', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Ulisses Fecha', '11977775555');
+
+INSERT INTO beauty_orders (id, company_id, customer_id, customer_name, status, opened_at, closed_at) VALUES
+  -- fechada, cliente U, com item de prof1 (abaixo)
+  ('f0000000-0000-4000-8000-000000000007', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000007',
+   'TESTE Ulisses Fecha', 'closed', '2026-12-05 09:00-03', '2026-12-05 10:00-03'),
+  -- aberta HOJE pela recepção, cliente X (que prof1 nunca atendeu)
+  ('f0000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000002',
+   'TESTE Xênia Prado', 'open', now(), NULL);
+
+INSERT INTO beauty_order_items (id, company_id, order_id, item_type, service_id, professional_id, item_name,
+                                unit_price, subtotal, commission_pct, salon_amount, professional_amount) VALUES
+  ('70000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000007',
+   'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 'TESTE Corte U',
+   100.00, 100.00, 60.00, 40.00, 60.00);
+
 -- Comanda aberta ONTEM pela recepção
 INSERT INTO beauty_orders (id, company_id, customer_id, customer_name, status, opened_at) VALUES
   ('f0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
@@ -1036,11 +1054,35 @@ BEGIN
   IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_JA_TEM_COMANDA%' THEN
     RAISE EXCEPTION 'FALHOU: trocou o serviço de agendamento que já tem comanda (veio: %)', coalesce(v_err, 'sem erro');
   END IF;
+  -- Agendamento com comanda: trocar o cliente também é recusado
+  -- (a) outro nome/telefone digitados
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, current_setting('teste.appt1')::uuid, 'd0000000-0000-4000-8000-000000000003',
+                                 '2026-12-28 09:45-03', NULL, 'TESTE Outra Cliente', '11977774444', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_JA_TEM_COMANDA%' THEN
+    RAISE EXCEPTION 'FALHOU: trocou o cliente (digitado) de agendamento que já tem comanda (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+  -- (b) outro cadastro (Y, que é dele)
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, current_setting('teste.appt1')::uuid, 'd0000000-0000-4000-8000-000000000003',
+                                 '2026-12-28 09:45-03', 'e0000000-0000-4000-8000-000000000003', NULL, NULL, NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_JA_TEM_COMANDA%' THEN
+    RAISE EXCEPTION 'FALHOU: trocou o cadastro do cliente de agendamento que já tem comanda (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Controle positivo: mesmo serviço e mesmo cliente, mudando horário e observação, grava
   PERFORM pro_save_appointment(v_a, current_setting('teste.appt1')::uuid, 'd0000000-0000-4000-8000-000000000003',
-                               '2026-12-28 09:45-03', NULL, 'TESTE Nova Ana', '11977770000', 'TESTE obs 3');
+                               '2026-12-28 09:30-03', NULL, 'TESTE Nova Ana', '11977770000', 'TESTE obs 3');
   IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
-                 WHERE id = current_setting('teste.appt1')::uuid AND notes = 'TESTE obs 3') THEN
-    RAISE EXCEPTION 'FALHOU: edição sem trocar serviço de agendamento com comanda não foi gravada';
+                 WHERE id = current_setting('teste.appt1')::uuid AND notes = 'TESTE obs 3'
+                   AND start_time = '2026-12-28 09:30-03' AND customer_name = 'TESTE Nova Ana') THEN
+    RAISE EXCEPTION 'FALHOU: edição de horário/observação de agendamento com comanda não foi gravada';
   END IF;
 
   -- Serviço sem % próprio, prof1 com 60% => 60
@@ -1096,6 +1138,28 @@ BEGIN
   END;
   IF coalesce(v_err, '') NOT LIKE '%CLIENTE_NAO_ENCONTRADO%' THEN
     RAISE EXCEPTION 'FALHOU: prof1 abriu comanda para cliente que não é dele (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Lançar na comanda aberta hoje de X (nunca atendido por ele) NÃO faz X virar "dele":
+  -- a busca não acha X (nem o telefone); depois ele tira o item
+  v_id := pro_add_service_item(v_a, 'f0000000-0000-4000-8000-000000000006', v_corte);
+  IF EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'xenia')) THEN
+    RAISE EXCEPTION 'FALHOU: lançar serviço na comanda aberta de X fez prof1 achar X na busca';
+  END IF;
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_open_order(v_a, 'e0000000-0000-4000-8000-000000000002', NULL, NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%CLIENTE_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: item em comanda aberta de X fez X passar como cliente dele (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+  PERFORM pro_remove_item(v_a, v_id);
+
+  -- Controle positivo: item dele em comanda FECHADA faz U ser "dele" (com telefone, há permissão)
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'ulisses')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000007' AND phone = '11977775555') THEN
+    RAISE EXCEPTION 'FALHOU: cliente atendido por prof1 em comanda fechada não aparece (com telefone) na busca';
   END IF;
 END $$;
 

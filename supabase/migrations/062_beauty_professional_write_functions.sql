@@ -20,7 +20,7 @@
 -- -------------------------------------------------------------------------
 -- 1. Cliente do agendamento/comanda (interna, sem acesso pela API)
 --    • p_customer_id informado: precisa ser da empresa e "dele" (mesma regra
---      da busca, item 9: agendamento ou item de comanda com ele, ou telefone
+--      da busca, item 9: agendamento ou item dele em comanda FECHADA, ou telefone
 --      de um agendamento dele SEM cadastro). Senão CLIENTE_NAO_ENCONTRADO.
 --    • senão: nome e telefone obrigatórios; procura cliente da empresa com
 --      o mesmo telefone (só dígitos) E o mesmo nome (sem acento/maiúscula)
@@ -62,6 +62,7 @@ BEGIN
           WHERE oi.company_id = p_company_id
             AND oi.professional_id = p_professional_id
             AND o.customer_id = c.id
+            AND o.status = 'closed'
         )
         OR (regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') <> '' AND EXISTS (
           SELECT 1 FROM beauty_appointments a
@@ -193,26 +194,28 @@ BEGIN
     RAISE EXCEPTION 'SERVICO_NAO_ENCONTRADO';
   END IF;
 
-  IF p_appointment_id IS NOT NULL THEN
-    SELECT a.service_id, a.order_id INTO v_current
-    FROM beauty_appointments a
-    WHERE a.id = p_appointment_id
-      AND a.company_id = p_company_id
-      AND a.professional_id = v_prof;
-
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
-    END IF;
-    -- Com comanda aberta, o serviço não muda (senão agenda e comanda ficam diferentes)
-    IF v_current.order_id IS NOT NULL AND v_current.service_id IS DISTINCT FROM p_service_id THEN
-      RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
-    END IF;
-  END IF;
-
   v_end_time := p_start_time + ((v_service.duration_minutes + coalesce(v_service.buffer_minutes, 0)) * interval '1 minute');
 
   -- Trava de concorrência e conferência do horário livre (igual à 047)
   PERFORM pg_advisory_xact_lock(hashtext(v_prof::text));
+
+  IF p_appointment_id IS NOT NULL THEN
+    SELECT a.service_id, a.order_id, a.customer_id, a.customer_name, a.customer_phone
+      INTO v_current
+    FROM beauty_appointments a
+    WHERE a.id = p_appointment_id
+      AND a.company_id = p_company_id
+      AND a.professional_id = v_prof
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
+    END IF;
+    -- Com comanda, o serviço não muda (senão agenda e comanda ficam diferentes)
+    IF v_current.order_id IS NOT NULL AND v_current.service_id IS DISTINCT FROM p_service_id THEN
+      RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
+    END IF;
+  END IF;
 
   IF EXISTS (
     SELECT 1 FROM beauty_appointments a
@@ -234,6 +237,20 @@ BEGIN
 
   SELECT * INTO v_customer
   FROM pro_resolve_customer(p_company_id, v_prof, p_customer_id, p_customer_name, p_customer_phone);
+
+  -- Com comanda, o cliente também não muda (cadastro, nome ou telefone)
+  IF p_appointment_id IS NOT NULL AND v_current.order_id IS NOT NULL THEN
+    IF v_customer.r_id IS DISTINCT FROM v_current.customer_id
+       OR (p_customer_id IS NULL AND (
+             v_customer.r_name <> v_current.customer_name
+             OR regexp_replace(v_customer.r_phone, '\D', '', 'g') <> regexp_replace(v_current.customer_phone, '\D', '', 'g')))
+    THEN
+      RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
+    END IF;
+    -- mesmo cliente: mantém o nome e o telefone gravados no agendamento
+    v_customer.r_name := v_current.customer_name;
+    v_customer.r_phone := v_current.customer_phone;
+  END IF;
 
   IF p_appointment_id IS NULL THEN
     INSERT INTO beauty_appointments (
@@ -623,7 +640,9 @@ GRANT EXECUTE ON FUNCTION pro_remove_item(UUID, UUID) TO authenticated;
 --    agendamento para achar o nome (e talvez o telefone) dessa pessoa.
 --    Agora o telefone só conta em agendamentos dele SEM cadastro
 --    (customer_id NULL, casos antigos). Agendamentos da 062 sempre têm
---    cadastro. O resto é igual à 060.
+--    cadastro. E item de comanda só conta em comanda FECHADA (senão bastaria
+--    lançar um serviço na comanda aberta de qualquer cliente para "pegar" o
+--    cliente e depois remover o item). O resto é igual à 060.
 -- =========================================================================
 CREATE OR REPLACE FUNCTION pro_phone_for(p_professional_id UUID, p_customer_id UUID, p_phone TEXT)
 RETURNS TEXT
@@ -651,6 +670,7 @@ AS $$
               WHERE oi.company_id = bp.company_id
                 AND oi.professional_id = bp.id
                 AND o.customer_id = p_customer_id
+                AND o.status = 'closed'
             )
           ))
           OR (regexp_replace(coalesce(p_phone, ''), '\D', '', 'g') <> '' AND EXISTS (
@@ -703,6 +723,7 @@ BEGIN
         SELECT 1 FROM beauty_order_items oi
         JOIN beauty_orders o ON o.id = oi.order_id
         WHERE oi.professional_id = v_prof AND o.customer_id = c.id
+          AND o.status = 'closed'
       )
       OR (regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') <> '' AND EXISTS (
         SELECT 1 FROM beauty_appointments a
