@@ -658,6 +658,10 @@ INSERT INTO beauty_service_materials (company_id, service_id, inventory_item_id,
   ('a0000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000003', '60000000-0000-4000-8000-000000000001', 12.5),
   ('a0000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000003', '60000000-0000-4000-8000-000000000002', 3);
 
+-- V: cliente de ninguém (para o teste de telefone igual com nome diferente)
+INSERT INTO customers (id, company_id, name, phone) VALUES
+  ('e0000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Vera Lúcia', '11966660000');
+
 -- Comanda aberta ONTEM pela recepção
 INSERT INTO beauty_orders (id, company_id, customer_id, customer_name, status, opened_at) VALUES
   ('f0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
@@ -826,9 +830,22 @@ BEGIN
     RAISE EXCEPTION 'FALHOU: prof1 agendou cliente que não é dele (veio: %)', coalesce(v_err, 'sem erro');
   END IF;
 
-  -- Cliente "novo" com o telefone de Y (outra formatação, outro nome): liga a Y
-  v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 10:00-03', NULL, 'TESTE Outro Nome', '(11) 93333-0000', NULL);
+  -- Telefone de Y (outra formatação) e nome de Y (outra caixa/acento): liga a Y
+  v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 10:00-03', NULL, 'teste JULIA yára', '(11) 93333-0000', NULL);
   PERFORM set_config('teste.appt2', v_id::text, true);
+
+  -- Telefone de V (cliente de ninguém) com OUTRO nome: não liga a V, cadastra outro
+  -- (conferido no TESTE 15). ATENÇÃO: a busca por 'vera' ainda acha V pela regra
+  -- de telefone da 060 (pro_search_customers/pro_phone_for); ver relatório, Fix round 2.
+  v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 11:00-03', NULL, 'TESTE Outra Pessoa', '11 96666-0000', NULL);
+  PERFORM set_config('teste.appt3', v_id::text, true);
+  IF EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'outra pessoa')
+             WHERE customer_id = 'e0000000-0000-4000-8000-000000000006') THEN
+    RAISE EXCEPTION 'FALHOU: busca pelo nome digitado devolve o cadastro de V';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'outra pessoa')) THEN
+    RAISE EXCEPTION 'FALHOU: cliente novo cadastrado com o telefone de V não aparece na busca de prof1';
+  END IF;
 
   -- Sem horário: HORARIO_OBRIGATORIO
   v_err := NULL;
@@ -901,6 +918,23 @@ BEGIN
       WHERE company_id = 'a0000000-0000-4000-8000-00000000000a'
         AND regexp_replace(coalesce(phone, ''), '\D', '', 'g') = '11933330000') <> 1 THEN
     RAISE EXCEPTION 'FALHOU: agendamento com o telefone de Y criou outro cliente';
+  END IF;
+
+  -- Telefone de V com outro nome: não ligou a V; cadastrou cliente novo com o nome digitado
+  IF NOT EXISTS (
+    SELECT 1 FROM beauty_appointments a
+    JOIN customers c ON c.id = a.customer_id
+    WHERE a.id = current_setting('teste.appt3')::uuid
+      AND c.id <> 'e0000000-0000-4000-8000-000000000006'
+      AND c.company_id = 'a0000000-0000-4000-8000-00000000000a'
+      AND c.name = 'TESTE Outra Pessoa'
+      AND regexp_replace(c.phone, '\D', '', 'g') = '11966660000'
+  ) THEN
+    RAISE EXCEPTION 'FALHOU: telefone de V com outro nome foi ligado a V (ou não cadastrou cliente novo)';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM customers WHERE id = 'e0000000-0000-4000-8000-000000000006'
+                 AND name = 'TESTE Vera Lúcia' AND phone = '11966660000') THEN
+    RAISE EXCEPTION 'FALHOU: cadastro de V foi alterado';
   END IF;
 
   -- Tentativas recusadas não deixaram rastro
@@ -1123,7 +1157,7 @@ BEGIN
       AND a.id = current_setting('teste.appt2')::uuid
       AND a.status = 'in_progress'
       AND o.customer_id = 'e0000000-0000-4000-8000-000000000003'
-      AND o.customer_name = 'TESTE Outro Nome'
+      AND o.customer_name = 'teste JULIA yára'
       AND o.customer_phone = '(11) 93333-0000'
   ) THEN
     RAISE EXCEPTION 'FALHOU: comanda do agendamento usou o nome/telefone digitados ou o agendamento não passou a em atendimento';

@@ -22,8 +22,9 @@
 --    • p_customer_id informado: precisa ser da empresa e "dele" (mesma regra
 --      da busca da 060: agendamento ou item de comanda com ele, ou telefone
 --      de um agendamento dele). Senão CLIENTE_NAO_ENCONTRADO.
---    • senão: nome e telefone obrigatórios; procura cliente da empresa pelo
---      telefone (só dígitos) e liga; se não achar, cadastra.
+--    • senão: nome e telefone obrigatórios; procura cliente da empresa com
+--      o mesmo telefone (só dígitos) E o mesmo nome (sem acento/maiúscula)
+--      e liga; se não achar, cadastra.
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION pro_resolve_customer(
   p_company_id UUID,
@@ -87,10 +88,20 @@ BEGIN
     RAISE EXCEPTION 'TELEFONE_OBRIGATORIO';
   END IF;
 
+  -- Só liga a um cliente existente se o telefone E o nome baterem
+  -- (nome sem diferença de espaço nas pontas, maiúscula ou acento).
+  -- Telefone igual com nome diferente: cadastra outro cliente, para o
+  -- profissional não descobrir quem é o dono do telefone.
   SELECT c.id INTO r_id
   FROM customers c
   WHERE c.company_id = p_company_id
     AND regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') = v_digits
+    AND lower(translate(btrim(c.name),
+          'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ',
+          'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))
+      = lower(translate(r_name,
+          'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ',
+          'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'))
   LIMIT 1;
 
   IF r_id IS NULL THEN
