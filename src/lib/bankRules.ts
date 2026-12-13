@@ -164,6 +164,15 @@ function longestCommonSubstring(strs: string[]): string {
   return "";
 }
 
+// Tira da parte comum os números/datas que coincidiram por acaso e palavras cortadas no meio.
+function cleanCommonText(common: string, firstDesc: string): string {
+  const words = new Set(firstDesc.split(" "));
+  const tokens = common.split(" ").filter((t) => t && /^[a-z]+$/.test(t));
+  if (tokens.length && !words.has(tokens[0])) tokens.shift();
+  if (tokens.length && !words.has(tokens[tokens.length - 1])) tokens.pop();
+  return tokens.join(" ");
+}
+
 export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]): SuggestedRule[] {
   const groups = new Map<string, { direction: "income" | "expense"; category_id: string; rows: HistoryRow[] }>();
   for (const h of history) {
@@ -183,7 +192,7 @@ export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]
 
     const descs = g.rows.map((r) => normalizeRuleText(r.description));
     const allEqual = descs.every((d) => d === descs[0]);
-    const text = allEqual ? descs[0] : longestCommonSubstring(descs);
+    const text = allEqual ? descs[0] : cleanCommonText(longestCommonSubstring(descs), descs[0]);
     if (text.length < MIN_TEXT_LENGTH) continue;
     if (existing.has(`${g.direction}|${normalizeRuleText(text)}`)) continue;
 

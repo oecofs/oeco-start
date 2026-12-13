@@ -228,4 +228,16 @@ describe("suggestRulesFromHistory", () => {
     const rows = [...three("ALUGUEL SALA", [-1, -1, -1]), ...three("ENERGIA CEMIG", [-1, -1, -1, -1].slice(0, 3)), h("ENERGIA CEMIG")];
     expect(suggestRulesFromHistory(rows, []).map((s) => s.occurrences)).toEqual([4, 3]);
   });
+
+  it("não deixa números/datas que coincidem por acaso no texto", () => {
+    const [a] = suggestRulesFromHistory([h("PIX JOAO 12/03"), h("PIX JOAO 15/04"), h("PIX JOAO 18/05")], []);
+    expect(a.text).toBe("pix joao");
+    const [b] = suggestRulesFromHistory([h("ALUGUEL 10/03"), h("ALUGUEL 10/04"), h("ALUGUEL 10/05")], []);
+    expect(b).toMatchObject({ text_mode: "contains", text: "aluguel" });
+  });
+
+  it("limite de 1,5x entre menor e maior valor", () => {
+    expect(suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -150, -100]), [])[0].amount_mode).toBe("range");
+    expect(suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -151, -100]), [])[0].amount_mode).toBe("any");
+  });
 });
