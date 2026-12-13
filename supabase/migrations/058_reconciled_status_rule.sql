@@ -49,6 +49,7 @@ CREATE OR REPLACE FUNCTION transaction_is_reconciled(
 ) RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
+SET search_path = public
 AS $$
   SELECT COALESCE(p_is_transfer, false)
     OR (
@@ -64,6 +65,7 @@ $$;
 CREATE OR REPLACE FUNCTION trg_transactions_reconciled_fn()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT'
@@ -91,6 +93,7 @@ CREATE TRIGGER trg_transactions_reconciled
 CREATE OR REPLACE FUNCTION trg_categories_reconcile_children_fn()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 DECLARE
   v_parent UUID;
@@ -142,7 +145,7 @@ UPDATE transactions t
 -- =========================================================================
 -- TESTE MANUAL (tudo comentado: rodar a migration inteira NÃO executa isto)
 -- =========================================================================
--- Para testar: tire os "-- " das linhas do bloco, troque os 5 valores
+-- Para testar: tire os "-- " das linhas do bloco, troque os 6 valores
 -- abaixo e rode SÓ o bloco. Ele termina em ROLLBACK, então nada é gravado.
 --
 --   USUARIO_ID     → id de um usuário seu (Authentication → Users)
@@ -150,8 +153,9 @@ UPDATE transactions t
 --   MES_ABERTO     → um mês que NÃO esteja fechado, ex.: '2099-01'
 --   PAI_ID         → id de uma categoria que TEM subcategorias
 --   FILHA_ID       → id de uma subcategoria dessa mesma categoria PAI
+--   FOLHA_ID       → id de uma categoria SEM subcategorias (para o teste 5)
 --
--- Esperado: 1) false  2) true  3) true  4) false
+-- Esperado: 1) false  2) true  3) true  4) false  5) false
 --
 -- BEGIN;
 --
@@ -174,6 +178,19 @@ UPDATE transactions t
 -- VALUES ('00000000-0000-0000-0000-0000000000a2', 'USUARIO_ID', 'EMPRESA_ID', NULL, 'MES_ABERTO', '2099-01-10', 'teste 058 sem categoria', -10, true);
 -- SELECT is_reconciled AS "4) sem categoria, tentou true (esperado false)"
 --   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a2';
+--
+-- -- 5) Gatilho das categorias: uma categoria que era "folha" (sem filhas) e tinha
+-- --    transação conciliada ganha uma subcategoria. A transação (mês aberto)
+-- --    deve voltar a NÃO conciliada, porque agora precisa da subcategoria.
+-- INSERT INTO transactions (id, user_id, company_id, category_id, month_ref, date, description, amount)
+-- VALUES ('00000000-0000-0000-0000-0000000000a3', 'USUARIO_ID', 'EMPRESA_ID', 'FOLHA_ID', 'MES_ABERTO', '2099-01-10', 'teste 058 gatilho categoria', -10);
+-- SELECT is_reconciled AS "5a) categoria folha (esperado true)"
+--   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a3';
+--
+-- INSERT INTO categories (id, company_id, name, type, parent_id)
+-- VALUES ('00000000-0000-0000-0000-0000000000b1', 'EMPRESA_ID', 'teste 058 filha', 'expense', 'FOLHA_ID');
+-- SELECT is_reconciled AS "5b) depois de criar filha (esperado false)"
+--   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a3';
 --
 -- ROLLBACK;
 --

@@ -219,6 +219,7 @@ function TransactionsContent() {
       .select("id, description, amount, category_id, cost_center, is_reconciled, is_internal_transfer")
       .eq("company_id", selectedCompany.id)
       .eq("is_reconciled", true)
+      .order("date", { ascending: false })
       .limit(2000);
     setHistoricalTransactions(histData || []);
 
@@ -495,7 +496,7 @@ function TransactionsContent() {
     setTransactions((prev) =>
       prev.map((t) => {
         if (t.id !== trxId) return t;
-        const next = { ...t, category_id: sugg.categoryId, cost_center: sugg.costCenter || t.cost_center };
+        const next = { ...t, category_id: sugg.categoryId, cost_center: sugg.costCenter || null };
         return { ...next, is_reconciled: isReconciled(next, categories) };
       })
     );

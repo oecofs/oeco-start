@@ -56,13 +56,16 @@ export function ruleConfidence(r: Pick<BankRule, "text_mode" | "amount_mode">): 
   return Math.min(99, base + bonus);
 }
 
+function textMatches(r: Pick<BankRule, "text_mode" | "text">, description: string): boolean {
+  const desc = normalizeRuleText(description);
+  const text = normalizeRuleText(r.text);
+  return r.text_mode === "exact" ? desc === text : desc.includes(text);
+}
+
 export function ruleMatches(r: BankRule, trx: { description: string; amount: number }): boolean {
   if (trx.amount === 0) return false;
   if ((trx.amount > 0 ? "income" : "expense") !== r.direction) return false;
-
-  const desc = normalizeRuleText(trx.description);
-  const text = normalizeRuleText(r.text);
-  if (r.text_mode === "exact" ? desc !== text : !desc.includes(text)) return false;
+  if (!textMatches(r, trx.description)) return false;
 
   const abs = Math.abs(trx.amount);
   if (r.amount_mode === "exact") {
@@ -88,7 +91,9 @@ export function buildRuleSuggestions(
   categories: RuleCategory[]
 ): Map<string, SuggestionResult> {
   const byId = new Map(categories.map((c) => [c.id, c]));
-  const active = rules.filter((r) => r.status === "active" && byId.has(r.category_id));
+  // Categoria-pai que ganhou subcategorias depois da regra: aceitar deixaria o lançamento Pendente.
+  const parentIds = new Set(categories.map((c) => c.parent_id).filter(Boolean));
+  const active = rules.filter((r) => r.status === "active" && byId.has(r.category_id) && !parentIds.has(r.category_id));
   const result = new Map<string, SuggestionResult>();
 
   for (const t of trxs) {
@@ -164,13 +169,26 @@ function longestCommonSubstring(strs: string[]): string {
   return "";
 }
 
-// Tira da parte comum os números/datas que coincidiram por acaso e palavras cortadas no meio.
+// Da parte comum, fica a maior sequência de palavras inteiras só com letras (sem números/datas
+// que coincidiram por acaso nem palavras cortadas nas pontas). Como a sequência é contínua,
+// ela continua contida em todas as descrições.
 function cleanCommonText(common: string, firstDesc: string): string {
   const words = new Set(firstDesc.split(" "));
-  const tokens = common.split(" ").filter((t) => t && /^[a-z]+$/.test(t));
-  if (tokens.length && !words.has(tokens[0])) tokens.shift();
-  if (tokens.length && !words.has(tokens[tokens.length - 1])) tokens.pop();
-  return tokens.join(" ");
+  const tokens = common.split(" ");
+  let best = "";
+  let run: string[] = [];
+  const flush = () => {
+    const text = run.join(" ");
+    if (text.length > best.length) best = text;
+    run = [];
+  };
+  tokens.forEach((t, i) => {
+    const edge = i === 0 || i === tokens.length - 1;
+    if (/^[a-z]+$/.test(t) && (!edge || words.has(t))) run.push(t);
+    else flush();
+  });
+  flush();
+  return best;
 }
 
 export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]): SuggestedRule[] {
@@ -184,7 +202,6 @@ export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]
     else groups.set(key, { direction, category_id: h.category_id, rows: [h] });
   }
 
-  const existing = new Set(rules.map((r) => `${r.direction}|${normalizeRuleText(r.text)}`));
   const out: SuggestedRule[] = [];
 
   for (const [key, g] of groups) {
@@ -194,7 +211,8 @@ export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]
     const allEqual = descs.every((d) => d === descs[0]);
     const text = allEqual ? descs[0] : cleanCommonText(longestCommonSubstring(descs), descs[0]);
     if (text.length < MIN_TEXT_LENGTH) continue;
-    if (existing.has(`${g.direction}|${normalizeRuleText(text)}`)) continue;
+    // Já coberto: qualquer regra (de qualquer status) da mesma direção que case todas as descrições.
+    if (rules.some((r) => r.direction === g.direction && descs.every((d) => textMatches(r, d)))) continue;
 
     const abs = g.rows.map((r) => Math.abs(r.amount));
     const min = Math.min(...abs);

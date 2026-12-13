@@ -31,6 +31,7 @@ const cats: RuleCategory[] = [
   { id: "s", parent_id: "a", name: "Sala", type: "expense" },
   { id: "b", parent_id: null, name: "Energia", type: "expense" },
   { id: "bs", parent_id: "b", name: "Cemig", type: "expense" },
+  { id: "c", parent_id: null, name: "Taxas", type: "expense", cost_center: "Matriz" },
 ];
 
 const trx = (o: Record<string, unknown> = {}) => ({
@@ -132,14 +133,17 @@ describe("buildRuleSuggestions", () => {
     expect(s.costCenter).toBeNull();
   });
   it("regra em categoria sem pai e centro de custo", () => {
-    const s = buildRuleSuggestions([trx()], [rule({ category_id: "a" })], cats).get("t1")!;
-    expect(s.categoryId).toBe("a");
-    expect(s.categoryName).toBe("Aluguel");
+    const s = buildRuleSuggestions([trx()], [rule({ category_id: "c" })], cats).get("t1")!;
+    expect(s.categoryId).toBe("c");
+    expect(s.categoryName).toBe("Taxas");
     expect(s.subcategoryId).toBeNull();
     expect(s.subcategoryName).toBeNull();
     expect(s.costCenter).toBe("Matriz");
-    const s2 = buildRuleSuggestions([trx()], [rule({ category_id: "a", cost_center: "Filial" })], cats).get("t1")!;
+    const s2 = buildRuleSuggestions([trx()], [rule({ category_id: "c", cost_center: "Filial" })], cats).get("t1")!;
     expect(s2.costCenter).toBe("Filial");
+  });
+  it("regra em categoria que ganhou subcategorias depois nao sugere", () => {
+    expect(buildRuleSuggestions([trx()], [rule({ category_id: "a" })], cats).size).toBe(0);
   });
   it("reason mostra o texto como guardado", () => {
     expect(buildRuleSuggestions([trx()], [rule()], cats).get("t1")?.reason).toBe('Regra: contém "cemig" · 70%');
@@ -235,6 +239,32 @@ describe("suggestRulesFromHistory", () => {
     expect(a.text).toBe("pix joao");
     const [b] = suggestRulesFromHistory([h("ALUGUEL 10/03"), h("ALUGUEL 10/04"), h("ALUGUEL 10/05")], []);
     expect(b).toMatchObject({ text_mode: "contains", text: "aluguel" });
+  });
+
+  it("o texto sugerido sempre está contido em todas as descrições", () => {
+    const rows = [h("REF 123 LOJA 12/03"), h("REF 123 LOJA 15/04"), h("REF 123 LOJA 18/05")];
+    const res = suggestRulesFromHistory(rows, []);
+    expect(res).toHaveLength(1);
+    for (const s of res) {
+      expect(s.text).not.toBe("ref loja");
+      for (const r of rows) expect(normalizeRuleText(r.description).includes(s.text)).toBe(true);
+    }
+  });
+
+  it("regra existente 'contém' que já cobre o grupo suprime a sugestão", () => {
+    const rows = three("CEMIG DISTRIBUICAO", [-100, -100, -100]);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "cemig" })])).toHaveLength(0);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "cemig", status: "paused" })])).toHaveLength(0);
+  });
+
+  it("regra de outra direção não suprime", () => {
+    const rows = three("CEMIG DISTRIBUICAO", [-100, -100, -100]);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "cemig", direction: "income" })])).toHaveLength(1);
+  });
+
+  it("regra exata 'cemig' não cobre 'CEMIG DISTRIBUICAO'", () => {
+    const rows = three("CEMIG DISTRIBUICAO", [-100, -100, -100]);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "cemig", text_mode: "exact" })])).toHaveLength(1);
   });
 
   it("limite de 1,5x entre menor e maior valor", () => {
