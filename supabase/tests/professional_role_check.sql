@@ -6,7 +6,7 @@
 -- Resultado esperado: uma linha "TODOS OS TESTES PASSARAM".
 -- Se algo der errado, aparece um erro "FALHOU: ...".
 --
--- Pré-requisitos: migrations 056 e 057 aplicadas.
+-- Pré-requisitos: migrations 056, 057 e 058 aplicadas.
 --
 -- Personagens:
 --   Salão A  (empresa A)   | MEI B (empresa B)
@@ -286,6 +286,304 @@ BEGIN
 END $$;
 
 RESET ROLE;
+
+-- =========================================================================
+-- TASK 3: funções de leitura do profissional (migration 058)
+-- =========================================================================
+-- Mais personagens:
+--   cliente X  = só atendido por prof2
+--   cliente Y  = atendido por prof1 (agendamento e comanda fechada)
+-- -------------------------------------------------------------------------
+-- FIXTURES 058 (como postgres)
+-- -------------------------------------------------------------------------
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000001', 'role', 'authenticated')::text, true);
+
+-- A comanda f...01 (aberta) passa a ter sido aberta agora, para contar como "de hoje"
+UPDATE beauty_orders SET opened_at = now() WHERE id = 'f0000000-0000-4000-8000-000000000001';
+
+INSERT INTO beauty_services (id, company_id, name, price, is_active) VALUES
+  ('d0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Coloração', 200.00, false);
+
+INSERT INTO customers (id, company_id, name, phone) VALUES
+  ('e0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Xênia Prado', '11922220000'),
+  ('e0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Júlia Yara',  '11933330000');
+
+INSERT INTO beauty_appointments (id, company_id, customer_id, professional_id, service_id, start_time, end_time, customer_name, customer_phone) VALUES
+  ('90000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
+   'c0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001',
+   '2026-12-21 10:00-03', '2026-12-21 10:30-03', 'TESTE Júlia Yara', '11933330000'),
+  ('90000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000002',
+   'c0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001',
+   '2026-12-21 11:00-03', '2026-12-21 11:30-03', 'TESTE Xênia Prado', '11922220000');
+
+INSERT INTO beauty_schedule_blocks (id, company_id, professional_id, title, start_time, end_time) VALUES
+  ('91000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-000000000001',
+   'TESTE Almoço P1', '2026-12-21 12:00-03', '2026-12-21 13:00-03'),
+  ('91000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-000000000002',
+   'TESTE Folga P2', '2026-12-21 14:00-03', '2026-12-21 18:00-03');
+
+INSERT INTO beauty_orders (id, company_id, customer_id, customer_name, status, opened_at, closed_at, opened_by_professional_id) VALUES
+  -- fechada, com item de prof1 e de prof2
+  ('f0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
+   'TESTE Júlia Yara', 'closed', '2026-12-10 09:00-03', '2026-12-10 10:00-03', NULL),
+  -- aberta em outro dia, aberta por prof1
+  ('f0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
+   'TESTE Júlia Yara', 'open', '2026-11-01 09:00-03', NULL, 'c0000000-0000-4000-8000-000000000001'),
+  -- aberta em outro dia, não foi prof1 quem abriu
+  ('f0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000002',
+   'TESTE Xênia Prado', 'open', '2026-11-01 09:00-03', NULL, NULL);
+
+INSERT INTO beauty_commission_settlements (id, company_id, professional_id, period_start, period_end) VALUES
+  ('80000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-000000000002',
+   '2026-12-01', '2026-12-15');
+
+INSERT INTO beauty_order_items (id, company_id, order_id, item_type, service_id, professional_id, item_name,
+                                unit_price, subtotal, commission_pct, salon_amount, professional_amount,
+                                settlement_status, settlement_id) VALUES
+  ('70000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000002',
+   'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 'TESTE Corte',
+   100.00, 100.00, 50.00, 50.00, 50.00, 'pending', NULL),
+  ('70000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000002',
+   'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000002', 'TESTE Escova P2',
+   80.00, 80.00, 40.00, 48.00, 32.00, 'settled', '80000000-0000-4000-8000-000000000002');
+
+-- -------------------------------------------------------------------------
+-- TESTE 8: prof1 lê só o que é dele (telefone escondido por padrão)
+-- -------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_a UUID := 'a0000000-0000-4000-8000-00000000000a';
+  v_count BIGINT;
+  v_json JSONB;
+BEGIN
+  -- Quem sou eu
+  IF pro_current_professional_id(v_a) <> 'c0000000-0000-4000-8000-000000000001' THEN
+    RAISE EXCEPTION 'FALHOU: pro_current_professional_id não devolve o cadastro de prof1';
+  END IF;
+
+  -- Agenda: 2 agendamentos + 1 bloqueio dele; nada de prof2
+  SELECT count(*) INTO v_count FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03');
+  IF v_count <> 3 THEN
+    RAISE EXCEPTION 'FALHOU: agenda de prof1 deveria ter 3 linhas, veio %', v_count;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+             WHERE id IN ('90000000-0000-4000-8000-000000000002', '91000000-0000-4000-8000-000000000002')) THEN
+    RAISE EXCEPTION 'FALHOU: agenda de prof1 traz agendamento ou bloqueio de prof2';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+                 WHERE id = '90000000-0000-4000-8000-000000000001' AND kind = 'appointment'
+                   AND title = 'TESTE Corte' AND customer_phone IS NULL) THEN
+    RAISE EXCEPTION 'FALHOU: agendamento de Y na agenda de prof1 sem título do serviço ou com telefone visível';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+                 WHERE id = '91000000-0000-4000-8000-000000000001' AND kind = 'block') THEN
+    RAISE EXCEPTION 'FALHOU: bloqueio de prof1 não aparece na agenda dele';
+  END IF;
+
+  -- Catálogo: só serviços ativos
+  IF EXISTS (SELECT 1 FROM pro_my_services(v_a) WHERE id = 'd0000000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FALHOU: catálogo de prof1 traz serviço inativo';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_my_services(v_a) WHERE id = 'd0000000-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FALHOU: catálogo de prof1 não traz serviço ativo';
+  END IF;
+
+  -- Busca de clientes: só os dele, sem acento/maiúscula, 2+ letras
+  SELECT count(*) INTO v_count FROM pro_search_customers(v_a, 'xenia');
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FALHOU: prof1 acha o cliente X (só atendido por prof2)';
+  END IF;
+  SELECT count(*) INTO v_count FROM pro_search_customers(v_a, 'teste');
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'FALHOU: busca "teste" de prof1 deveria achar 2 clientes dele, achou %', v_count;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'JULIA')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000003' AND phone IS NULL) THEN
+    RAISE EXCEPTION 'FALHOU: busca "JULIA" não acha Júlia (sem acento) ou mostra telefone sem permissão';
+  END IF;
+  SELECT count(*) INTO v_count FROM pro_search_customers(v_a, 'j');
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FALHOU: busca com 1 letra deveria voltar vazia';
+  END IF;
+
+  -- Comandas abertas: a de hoje (não é dele) + a que ele abriu em outro dia
+  IF (SELECT count(*) FROM pro_open_orders_today(v_a)
+      WHERE (order_id = 'f0000000-0000-4000-8000-000000000001' AND NOT is_mine)
+         OR (order_id = 'f0000000-0000-4000-8000-000000000003' AND is_mine)) <> 2 THEN
+    RAISE EXCEPTION 'FALHOU: comandas abertas de prof1 não trazem a de hoje e a aberta por ele';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pro_open_orders_today(v_a)
+             WHERE order_id IN ('f0000000-0000-4000-8000-000000000002', 'f0000000-0000-4000-8000-000000000004')) THEN
+    RAISE EXCEPTION 'FALHOU: comandas abertas de prof1 trazem comanda fechada ou aberta em outro dia por outra pessoa';
+  END IF;
+
+  -- Comandas dele: só os itens dele
+  IF NOT EXISTS (SELECT 1 FROM pro_my_orders(v_a, '2026-12-01', '2026-12-31')
+                 WHERE item_id = '70000000-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FALHOU: comandas de prof1 não trazem o item dele';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pro_my_orders(v_a, '2026-12-01', '2026-12-31')
+             WHERE item_id = '70000000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FALHOU: comandas de prof1 trazem item de prof2';
+  END IF;
+
+  -- Extrato: acertos e itens só dele, sem "policies"
+  v_json := pro_my_statement(v_a, '2026-12-01', '2026-12-31');
+  IF jsonb_array_length(v_json->'settlements') < 1 THEN
+    RAISE EXCEPTION 'FALHOU: extrato de prof1 não traz o acerto dele';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_json->'settlements') e
+             WHERE e->>'id' = '80000000-0000-4000-8000-000000000002' OR e ? 'policies') THEN
+    RAISE EXCEPTION 'FALHOU: extrato de prof1 traz acerto de prof2 ou as políticas do salão';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_json->'items') e
+                 WHERE e->>'item_id' = '70000000-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FALHOU: extrato de prof1 não traz o item dele';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_json->'items') e
+             WHERE e->>'item_id' = '70000000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FALHOU: extrato de prof1 traz item de prof2';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 9: pro_phone_for não pode ser chamada direto; prof1 não é
+--          profissional no MEI B
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_bloqueou BOOLEAN := false;
+BEGIN
+  BEGIN
+    PERFORM pro_phone_for('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000003', 'x');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_bloqueou := true;
+  END;
+  IF NOT v_bloqueou THEN
+    RAISE EXCEPTION 'FALHOU: usuário logado consegue chamar pro_phone_for direto';
+  END IF;
+
+  v_bloqueou := false;
+  BEGIN
+    PERFORM pro_my_services('b0000000-0000-4000-8000-00000000000b');
+  EXCEPTION WHEN OTHERS THEN
+    v_bloqueou := SQLERRM LIKE '%NAO_E_PROFISSIONAL%';
+  END;
+  IF NOT v_bloqueou THEN
+    RAISE EXCEPTION 'FALHOU: prof1 (admin no MEI B) passa como profissional no MEI B';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 10: com "pode ver telefone" ligado, prof1 vê o telefone de Y
+-- -------------------------------------------------------------------------
+RESET ROLE;
+UPDATE beauty_professionals SET can_view_client_phone = true WHERE id = 'c0000000-0000-4000-8000-000000000001';
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda('a0000000-0000-4000-8000-00000000000a', '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+                 WHERE id = '90000000-0000-4000-8000-000000000001' AND customer_phone = '11933330000') THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 não vê o telefone de Y na agenda';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers('a0000000-0000-4000-8000-00000000000a', 'júlia')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000003' AND phone = '11933330000') THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 não vê o telefone de Y na busca';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 11: operador_a (não é profissional) é barrado em todas as pro_*
+-- -------------------------------------------------------------------------
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000002', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_call TEXT;
+  v_bloqueou BOOLEAN;
+BEGIN
+  FOREACH v_call IN ARRAY ARRAY[
+    'SELECT pro_current_professional_id(%L)',
+    'SELECT * FROM pro_my_services(%L)',
+    'SELECT * FROM pro_my_agenda(%L, now(), now() + interval ''7 days'')',
+    'SELECT * FROM pro_search_customers(%L, ''teste'')',
+    'SELECT * FROM pro_open_orders_today(%L)',
+    'SELECT * FROM pro_my_orders(%L, ''2026-12-01'', ''2026-12-31'')',
+    'SELECT pro_my_statement(%L, ''2026-12-01'', ''2026-12-31'')']
+  LOOP
+    v_bloqueou := false;
+    BEGIN
+      EXECUTE format(v_call, 'a0000000-0000-4000-8000-00000000000a');
+    EXCEPTION WHEN OTHERS THEN
+      v_bloqueou := SQLERRM LIKE '%NAO_E_PROFISSIONAL%';
+    END;
+    IF NOT v_bloqueou THEN
+      RAISE EXCEPTION 'FALHOU: operador_a não foi barrado com NAO_E_PROFISSIONAL em: %', v_call;
+    END IF;
+  END LOOP;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 12: prof1 com cadastro inativo é barrado
+-- -------------------------------------------------------------------------
+RESET ROLE;
+UPDATE beauty_professionals SET is_active = false WHERE id = 'c0000000-0000-4000-8000-000000000001';
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_bloqueou BOOLEAN := false;
+BEGIN
+  BEGIN
+    PERFORM pro_my_services('a0000000-0000-4000-8000-00000000000a');
+  EXCEPTION WHEN OTHERS THEN
+    v_bloqueou := SQLERRM LIKE '%NAO_E_PROFISSIONAL%';
+  END;
+  IF NOT v_bloqueou THEN
+    RAISE EXCEPTION 'FALHOU: prof1 com cadastro inativo não foi barrado';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 13: prof1 removido da equipe (sem linha em user_companies) é barrado
+-- -------------------------------------------------------------------------
+RESET ROLE;
+UPDATE beauty_professionals SET is_active = true WHERE id = 'c0000000-0000-4000-8000-000000000001';
+DELETE FROM user_companies
+WHERE user_id = '10000000-0000-4000-8000-000000000003' AND company_id = 'a0000000-0000-4000-8000-00000000000a';
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_bloqueou BOOLEAN := false;
+BEGIN
+  BEGIN
+    PERFORM pro_my_services('a0000000-0000-4000-8000-00000000000a');
+  EXCEPTION WHEN OTHERS THEN
+    v_bloqueou := SQLERRM LIKE '%NAO_E_PROFISSIONAL%';
+  END;
+  IF NOT v_bloqueou THEN
+    RAISE EXCEPTION 'FALHOU: prof1 removido da equipe não foi barrado';
+  END IF;
+END $$;
+
+-- Devolve prof1 à equipe (para os próximos blocos de teste)
+RESET ROLE;
+INSERT INTO user_companies (user_id, company_id, role) VALUES
+  ('10000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'professional');
 
 -- (Tasks 3 e 4: acrescentar novos blocos de teste acima desta linha)
 

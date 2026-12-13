@@ -278,3 +278,100 @@ export interface BeautyScheduleSettings {
 }
 
 
+
+// -------------------------------------------------------------
+// PROFISSIONAL PARCEIRO — RETORNOS DAS FUNÇÕES pro_* (MIGRATION 058)
+// -------------------------------------------------------------
+
+export interface ProService {
+  id: string;
+  name: string;
+  category: string | null;
+  price: number;
+  duration_minutes: number;
+  buffer_minutes: number;
+}
+
+export interface ProAgendaEntry {
+  kind: "appointment" | "block";
+  id: string;
+  start_time: string;
+  end_time: string;
+  title: string; // nome do serviço (agendamento) ou título do bloqueio
+  service_id: string | null;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null; // null quando ele não pode ver o telefone
+  status: BeautyAppointmentStatus | null;
+  notes: string | null;
+  order_id: string | null;
+}
+
+export interface ProCustomerHit {
+  customer_id: string;
+  name: string;
+  phone: string | null; // null quando ele não pode ver o telefone
+}
+
+export interface ProOpenOrder {
+  order_id: string;
+  order_number: number;
+  customer_name: string;
+  opened_at: string;
+  is_mine: boolean;
+}
+
+export interface ProOrderItemRow {
+  order_id: string;
+  order_number: number;
+  status: BeautyOrderStatus;
+  customer_name: string;
+  opened_at: string;
+  closed_at: string | null;
+  item_id: string;
+  service_name: string;
+  unit_price: number;
+  quantity: number;
+  subtotal: number;
+  commission_pct: number | null;
+  professional_amount: number;
+}
+
+export interface ProStatementSettlement {
+  id: string;
+  period_start: string; // YYYY-MM-DD
+  period_end: string;   // YYYY-MM-DD
+  items_count: number;
+  total_services_amount: number;
+  total_gross: number;
+  total_discount_share: number;
+  total_card_fees: number;
+  total_material_costs: number;
+  total_adjustments: number;
+  adjustments: BeautyCommissionAdjustment[];
+  total_net: number;
+  status: BeautyCommissionSettlementStatus;
+  paid: boolean;
+  created_at: string;
+}
+
+export interface ProStatementItem {
+  item_id: string;
+  order_number: number;
+  closed_at: string | null;
+  service_name: string;
+  subtotal: number;
+  commission_pct: number | null;
+  professional_amount: number;
+  settled_discount_share: number | null;
+  settled_card_fee: number | null;
+  settled_material_cost: number | null;
+  settled_net_amount: number | null;
+  settlement_status: BeautySettlementStatus;
+  settlement_id: string | null;
+}
+
+export interface ProStatement {
+  settlements: ProStatementSettlement[];
+  items: ProStatementItem[];
+}
