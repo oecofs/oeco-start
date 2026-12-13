@@ -20,8 +20,8 @@
 -- -------------------------------------------------------------------------
 -- 1. Cliente do agendamento/comanda (interna, sem acesso pela API)
 --    • p_customer_id informado: precisa ser da empresa e "dele" (mesma regra
---      da busca da 060: agendamento ou item de comanda com ele, ou telefone
---      de um agendamento dele). Senão CLIENTE_NAO_ENCONTRADO.
+--      da busca, item 9: agendamento ou item de comanda com ele, ou telefone
+--      de um agendamento dele SEM cadastro). Senão CLIENTE_NAO_ENCONTRADO.
 --    • senão: nome e telefone obrigatórios; procura cliente da empresa com
 --      o mesmo telefone (só dígitos) E o mesmo nome (sem acento/maiúscula)
 --      e liga; se não achar, cadastra.
@@ -67,6 +67,7 @@ BEGIN
           SELECT 1 FROM beauty_appointments a
           WHERE a.company_id = p_company_id
             AND a.professional_id = p_professional_id
+            AND a.customer_id IS NULL
             AND regexp_replace(a.customer_phone, '\D', '', 'g') = regexp_replace(c.phone, '\D', '', 'g')
         ))
       );
@@ -614,3 +615,107 @@ $$;
 
 REVOKE ALL ON FUNCTION pro_remove_item(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION pro_remove_item(UUID, UUID) TO authenticated;
+
+-- =========================================================================
+-- 9. Regra do telefone mais estreita (substitui as versões da 060)
+--    Antes: qualquer cliente com o mesmo telefone de um agendamento dele
+--    contava como "dele". Assim, bastava digitar o telefone de alguém num
+--    agendamento para achar o nome (e talvez o telefone) dessa pessoa.
+--    Agora o telefone só conta em agendamentos dele SEM cadastro
+--    (customer_id NULL, casos antigos). Agendamentos da 062 sempre têm
+--    cadastro. O resto é igual à 060.
+-- =========================================================================
+CREATE OR REPLACE FUNCTION pro_phone_for(p_professional_id UUID, p_customer_id UUID, p_phone TEXT)
+RETURNS TEXT
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+  SELECT CASE
+    WHEN EXISTS (
+      SELECT 1 FROM beauty_professionals bp
+      WHERE bp.id = p_professional_id
+        AND bp.can_view_client_phone
+        AND (
+          (p_customer_id IS NOT NULL AND (
+            EXISTS (
+              SELECT 1 FROM beauty_appointments a
+              WHERE a.company_id = bp.company_id
+                AND a.professional_id = bp.id
+                AND a.customer_id = p_customer_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM beauty_order_items oi
+              JOIN beauty_orders o ON o.id = oi.order_id
+              WHERE oi.company_id = bp.company_id
+                AND oi.professional_id = bp.id
+                AND o.customer_id = p_customer_id
+            )
+          ))
+          OR (regexp_replace(coalesce(p_phone, ''), '\D', '', 'g') <> '' AND EXISTS (
+            SELECT 1 FROM beauty_appointments a
+            WHERE a.company_id = bp.company_id
+              AND a.professional_id = bp.id
+              AND a.customer_id IS NULL
+              AND regexp_replace(a.customer_phone, '\D', '', 'g') = regexp_replace(p_phone, '\D', '', 'g')
+          ))
+        )
+    )
+    THEN p_phone
+    ELSE NULL
+  END;
+$$;
+
+REVOKE ALL ON FUNCTION pro_phone_for(UUID, UUID, TEXT) FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION pro_search_customers(p_company_id UUID, p_term TEXT)
+RETURNS TABLE(customer_id UUID, name TEXT, phone TEXT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_prof UUID := pro_current_professional_id(p_company_id);
+  v_term TEXT := lower(translate(btrim(coalesce(p_term, '')),
+    'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ',
+    'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn'));
+BEGIN
+  IF char_length(v_term) < 2 THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT c.id, c.name, pro_phone_for(v_prof, c.id, c.phone)
+  FROM customers c
+  WHERE c.company_id = p_company_id
+    AND strpos(lower(translate(c.name,
+          'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑáàâãäéèêëíìîïóòôõöúùûüçñ',
+          'AAAAAEEEEIIIIOOOOOUUUUCNaaaaaeeeeiiiiooooouuuucn')), v_term) > 0
+    AND (
+      EXISTS (
+        SELECT 1 FROM beauty_appointments a
+        WHERE a.professional_id = v_prof AND a.customer_id = c.id
+      )
+      OR EXISTS (
+        SELECT 1 FROM beauty_order_items oi
+        JOIN beauty_orders o ON o.id = oi.order_id
+        WHERE oi.professional_id = v_prof AND o.customer_id = c.id
+      )
+      OR (regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') <> '' AND EXISTS (
+        SELECT 1 FROM beauty_appointments a
+        WHERE a.company_id = p_company_id
+          AND a.professional_id = v_prof
+          AND a.customer_id IS NULL
+          AND regexp_replace(a.customer_phone, '\D', '', 'g') = regexp_replace(c.phone, '\D', '', 'g')
+      ))
+    )
+  ORDER BY c.name
+  LIMIT 20;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION pro_search_customers(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION pro_search_customers(UUID, TEXT) TO authenticated;

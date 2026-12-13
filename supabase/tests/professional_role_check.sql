@@ -835,16 +835,27 @@ BEGIN
   PERFORM set_config('teste.appt2', v_id::text, true);
 
   -- Telefone de V (cliente de ninguém) com OUTRO nome: não liga a V, cadastra outro
-  -- (conferido no TESTE 15). ATENÇÃO: a busca por 'vera' ainda acha V pela regra
-  -- de telefone da 060 (pro_search_customers/pro_phone_for); ver relatório, Fix round 2.
+  -- (conferido no TESTE 15). E V não vira "dele": a busca pelo nome de V não acha
+  -- nada e nenhuma linha da agenda aponta para V (regra de telefone da 062, item 9).
   v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 11:00-03', NULL, 'TESTE Outra Pessoa', '11 96666-0000', NULL);
   PERFORM set_config('teste.appt3', v_id::text, true);
-  IF EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'outra pessoa')
-             WHERE customer_id = 'e0000000-0000-4000-8000-000000000006') THEN
-    RAISE EXCEPTION 'FALHOU: busca pelo nome digitado devolve o cadastro de V';
+  IF EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'vera')) THEN
+    RAISE EXCEPTION 'FALHOU: depois de agendar com o telefone de V, a busca de prof1 por "vera" acha V';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'outra pessoa')) THEN
+  IF EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-01 00:00-03', '2027-01-31 00:00-03')
+             WHERE customer_id = 'e0000000-0000-4000-8000-000000000006') THEN
+    RAISE EXCEPTION 'FALHOU: agenda de prof1 tem linha ligada a V';
+  END IF;
+  -- O cliente novo (nome digitado) é dele: aparece na busca
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'outra pessoa')
+                 WHERE customer_id <> 'e0000000-0000-4000-8000-000000000006') THEN
     RAISE EXCEPTION 'FALHOU: cliente novo cadastrado com o telefone de V não aparece na busca de prof1';
+  END IF;
+  -- Controle positivo do caso antigo: W (agendamento SEM cadastro, só pelo telefone)
+  -- continua achado na busca, com telefone (prof1 tem permissão desde o TESTE 10)
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'wagner')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000004' AND phone = '11944440000') THEN
+    RAISE EXCEPTION 'FALHOU: com a regra nova, prof1 deixou de achar W (caso antigo, só pelo telefone)';
   END IF;
 
   -- Sem horário: HORARIO_OBRIGATORIO
