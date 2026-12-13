@@ -6,7 +6,7 @@
 -- Resultado esperado: uma linha "TODOS OS TESTES PASSARAM".
 -- Se algo der errado, aparece um erro "FALHOU: ...".
 --
--- Pré-requisitos: migrations 056, 057 e 060 aplicadas.
+-- Pré-requisitos: migrations 056, 057, 060 e 062 aplicadas.
 --
 -- Personagens:
 --   Salão A  (empresa A)   | MEI B (empresa B)
@@ -628,6 +628,550 @@ END $$;
 RESET ROLE;
 INSERT INTO user_companies (user_id, company_id, role) VALUES
   ('10000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'professional');
+
+-- =========================================================================
+-- TASK 4: funções de escrita do profissional (migration 062)
+-- =========================================================================
+-- Ids criados pelas funções passam de um bloco para o outro em
+-- configurações da transação (teste.*).
+-- -------------------------------------------------------------------------
+-- FIXTURES 062 (como postgres)
+-- -------------------------------------------------------------------------
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000001', 'role', 'authenticated')::text, true);
+
+-- prof1 com 60% de comissão própria
+UPDATE beauty_professionals SET default_commission_pct = 60.00 WHERE id = 'c0000000-0000-4000-8000-000000000001';
+
+-- Comanda de hoje da recepção (f...01) com produto e desconto, para conferir a conta do total
+UPDATE beauty_orders SET total_products = 20.00, total_discount = 10.00 WHERE id = 'f0000000-0000-4000-8000-000000000001';
+
+-- Serviço com 30% próprio, 45 min + 15 de intervalo, com ficha técnica
+INSERT INTO beauty_services (id, company_id, name, price, default_commission_pct, duration_minutes, buffer_minutes) VALUES
+  ('d0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Escova', 80.00, 30.00, 45, 15);
+
+INSERT INTO inventory_items (id, company_id, name, unit, is_active) VALUES
+  ('60000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Tinta',       'g',  true),
+  ('60000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Tinta Velha', 'ml', false);
+
+INSERT INTO beauty_service_materials (company_id, service_id, inventory_item_id, quantity) VALUES
+  ('a0000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000003', '60000000-0000-4000-8000-000000000001', 12.5),
+  ('a0000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000003', '60000000-0000-4000-8000-000000000002', 3);
+
+-- Comanda aberta ONTEM pela recepção
+INSERT INTO beauty_orders (id, company_id, customer_id, customer_name, status, opened_at) VALUES
+  ('f0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
+   'TESTE Júlia Yara', 'open', now() - interval '1 day');
+
+INSERT INTO beauty_commission_settlements (id, company_id, professional_id, period_start, period_end) VALUES
+  ('80000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-000000000001',
+   '2026-11-01', '2026-11-15');
+
+INSERT INTO beauty_order_items (id, company_id, order_id, item_type, service_id, professional_id, item_name,
+                                unit_price, subtotal, commission_pct, salon_amount, professional_amount,
+                                settlement_status, settlement_id) VALUES
+  -- de prof2, pendente, na comanda de hoje
+  ('70000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000001',
+   'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000002', 'TESTE Corte P2',
+   100.00, 100.00, 50.00, 50.00, 50.00, 'pending', NULL),
+  -- de prof1, já acertado, na comanda aberta por ele
+  ('70000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000003',
+   'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 'TESTE Corte acertado',
+   100.00, 100.00, 50.00, 50.00, 50.00, 'settled', '80000000-0000-4000-8000-000000000001');
+
+-- -------------------------------------------------------------------------
+-- TESTE 14: prof1 mexe na própria agenda e nos próprios bloqueios
+-- -------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_a UUID := 'a0000000-0000-4000-8000-00000000000a';
+  v_escova UUID := 'd0000000-0000-4000-8000-000000000003';
+  v_corte UUID := 'd0000000-0000-4000-8000-000000000001';
+  v_appt1 UUID;
+  v_id UUID;
+  v_cliente UUID;
+  v_err TEXT;
+BEGIN
+  -- Horário livre: cria (fim = início + 45 + 15)
+  v_appt1 := pro_save_appointment(v_a, NULL, v_escova, '2026-12-28 10:00-03', NULL, 'TESTE Nova Ana', '11977770000', 'TESTE obs');
+  PERFORM set_config('teste.appt1', v_appt1::text, true);
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+                 WHERE id = v_appt1 AND kind = 'appointment' AND status = 'confirmed'
+                   AND start_time = '2026-12-28 10:00-03' AND end_time = '2026-12-28 11:00-03') THEN
+    RAISE EXCEPTION 'FALHOU: agendamento novo de prof1 não aparece certo na agenda (status/fim)';
+  END IF;
+
+  -- Em cima de outro agendamento dele: HORARIO_INDISPONIVEL
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, NULL, v_corte, '2026-12-28 10:30-03', NULL, 'TESTE Encaixe', '11977771111', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%HORARIO_INDISPONIVEL%' THEN
+    RAISE EXCEPTION 'FALHOU: agendamento em cima de outro de prof1 não deu HORARIO_INDISPONIVEL (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Encostado no fim do outro (11:00) é livre
+  PERFORM pro_save_appointment(v_a, NULL, v_corte, '2026-12-28 11:00-03', NULL, 'TESTE Encaixe', '11977771111', NULL);
+
+  -- Bloqueio dele: cria e aparece na agenda
+  v_id := pro_save_block(v_a, NULL, 'TESTE Médico', '2026-12-28 14:00-03', '2026-12-28 15:00-03', NULL);
+  PERFORM set_config('teste.block1', v_id::text, true);
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+                 WHERE id = v_id AND kind = 'block' AND title = 'TESTE Médico') THEN
+    RAISE EXCEPTION 'FALHOU: bloqueio criado por prof1 não aparece na agenda dele';
+  END IF;
+
+  -- Em cima do bloqueio: HORARIO_BLOQUEADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, NULL, v_corte, '2026-12-28 14:30-03', NULL, 'TESTE Encaixe', '11977771111', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%HORARIO_BLOQUEADO%' THEN
+    RAISE EXCEPTION 'FALHOU: agendamento em cima de bloqueio de prof1 não deu HORARIO_BLOQUEADO (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Editar o próprio agendamento para um horário que cruza o antigo: ignora ele mesmo.
+  -- Cliente escolhido pela busca (o cadastro novo já é "dele").
+  SELECT customer_id INTO v_cliente FROM pro_search_customers(v_a, 'nova ana');
+  IF v_cliente IS NULL THEN
+    RAISE EXCEPTION 'FALHOU: cliente cadastrado pelo agendamento de prof1 não aparece na busca dele';
+  END IF;
+  PERFORM pro_save_appointment(v_a, v_appt1, v_escova, '2026-12-28 09:45-03', v_cliente, NULL, NULL, 'TESTE obs 2');
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+                 WHERE id = v_appt1 AND start_time = '2026-12-28 09:45-03' AND end_time = '2026-12-28 10:45-03'
+                   AND customer_id = v_cliente AND notes = 'TESTE obs 2') THEN
+    RAISE EXCEPTION 'FALHOU: edição do agendamento de prof1 não foi gravada';
+  END IF;
+
+  -- Editar agendamento de prof2: AGENDAMENTO_NAO_ENCONTRADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, '90000000-0000-4000-8000-000000000002', v_corte, '2026-12-30 10:00-03',
+                                 NULL, 'TESTE Invasão', '11900000000', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 editou agendamento de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Status: o dele muda; o de prof2 dá AGENDAMENTO_NAO_ENCONTRADO; status inválido é recusado
+  PERFORM pro_set_appointment_status(v_a, v_appt1, 'in_progress');
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+                 WHERE id = v_appt1 AND status = 'in_progress') THEN
+    RAISE EXCEPTION 'FALHOU: prof1 não conseguiu mudar o status do próprio agendamento';
+  END IF;
+
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_set_appointment_status(v_a, '90000000-0000-4000-8000-000000000002', 'canceled');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 mudou status de agendamento de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_set_appointment_status(v_a, v_appt1, 'qualquer');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%STATUS_INVALIDO%' THEN
+    RAISE EXCEPTION 'FALHOU: status inválido não foi recusado (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Bloqueio de prof2: não edita nem apaga
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_block(v_a, '91000000-0000-4000-8000-000000000002', 'TESTE Invasão', '2026-12-21 14:00-03', '2026-12-21 15:00-03', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%BLOQUEIO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 editou bloqueio de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_delete_block(v_a, '91000000-0000-4000-8000-000000000002');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%BLOQUEIO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 apagou bloqueio de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Bloqueio dele: apaga e some da agenda
+  PERFORM pro_delete_block(v_a, current_setting('teste.block1')::uuid);
+  IF EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+             WHERE id = current_setting('teste.block1')::uuid) THEN
+    RAISE EXCEPTION 'FALHOU: bloqueio apagado por prof1 continua na agenda';
+  END IF;
+
+  -- Cliente que não é dele (X, só de prof2): CLIENTE_NAO_ENCONTRADO (horário livre)
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 15:00-03', 'e0000000-0000-4000-8000-000000000002', NULL, NULL, NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%CLIENTE_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 agendou cliente que não é dele (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Cliente "novo" com o telefone de Y (outra formatação, outro nome): liga a Y
+  v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 10:00-03', NULL, 'TESTE Outro Nome', '(11) 93333-0000', NULL);
+  PERFORM set_config('teste.appt2', v_id::text, true);
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 15: conferência da agenda no banco (como postgres)
+-- -------------------------------------------------------------------------
+RESET ROLE;
+
+DO $$
+DECLARE
+  v_appt1 UUID := current_setting('teste.appt1')::uuid;
+  v_appt2 UUID := current_setting('teste.appt2')::uuid;
+BEGIN
+  -- Agendamento novo: confirmado, recepção, com cliente cadastrado na empresa A
+  IF NOT EXISTS (
+    SELECT 1 FROM beauty_appointments a
+    JOIN customers c ON c.id = a.customer_id
+    WHERE a.id = v_appt1
+      AND a.professional_id = 'c0000000-0000-4000-8000-000000000001'
+      AND a.source = 'reception'
+      AND a.status = 'in_progress'
+      AND c.company_id = 'a0000000-0000-4000-8000-00000000000a'
+      AND c.name = 'TESTE Nova Ana'
+      AND regexp_replace(c.phone, '\D', '', 'g') = '11977770000'
+  ) THEN
+    RAISE EXCEPTION 'FALHOU: agendamento de prof1 sem cliente novo cadastrado na empresa A (ou origem/status errados)';
+  END IF;
+
+  -- Telefone de Y: ligou a Y, sem criar outro cliente
+  IF (SELECT customer_id FROM beauty_appointments WHERE id = v_appt2) IS DISTINCT FROM 'e0000000-0000-4000-8000-000000000003' THEN
+    RAISE EXCEPTION 'FALHOU: agendamento com o telefone de Y não foi ligado ao cadastro de Y';
+  END IF;
+  IF (SELECT count(*) FROM customers
+      WHERE company_id = 'a0000000-0000-4000-8000-00000000000a'
+        AND regexp_replace(coalesce(phone, ''), '\D', '', 'g') = '11933330000') <> 1 THEN
+    RAISE EXCEPTION 'FALHOU: agendamento com o telefone de Y criou outro cliente';
+  END IF;
+
+  -- Tentativas recusadas não deixaram rastro
+  IF EXISTS (SELECT 1 FROM beauty_appointments
+             WHERE professional_id = 'c0000000-0000-4000-8000-000000000001'
+               AND start_time IN ('2026-12-28 10:30-03', '2026-12-28 14:30-03', '2026-12-29 15:00-03')) THEN
+    RAISE EXCEPTION 'FALHOU: agendamento recusado ficou gravado';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM beauty_appointments
+                 WHERE id = '90000000-0000-4000-8000-000000000002'
+                   AND status = 'confirmed' AND start_time = '2026-12-21 11:00-03') THEN
+    RAISE EXCEPTION 'FALHOU: agendamento de prof2 foi alterado por prof1';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM beauty_schedule_blocks
+                 WHERE id = '91000000-0000-4000-8000-000000000002' AND title = 'TESTE Folga P2') THEN
+    RAISE EXCEPTION 'FALHOU: bloqueio de prof2 foi alterado ou apagado por prof1';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 16: prof1 abre comanda e lança serviços
+-- -------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_a UUID := 'a0000000-0000-4000-8000-00000000000a';
+  v_corte UUID := 'd0000000-0000-4000-8000-000000000001';
+  v_hoje DATE := (now() AT TIME ZONE 'America/Sao_Paulo')::date;
+  v_o1 UUID;
+  v_id UUID;
+  v_order UUID;
+  v_err TEXT;
+BEGIN
+  -- A partir do agendamento dele: serviço com 30% próprio => 30
+  v_o1 := pro_open_order(v_a, NULL, NULL, NULL, current_setting('teste.appt1')::uuid);
+  PERFORM set_config('teste.order1', v_o1::text, true);
+  IF NOT EXISTS (SELECT 1 FROM pro_my_orders(v_a, v_hoje, v_hoje)
+                 WHERE order_id = v_o1 AND service_name = 'TESTE Escova'
+                   AND subtotal = 80 AND commission_pct = 30 AND professional_amount = 24) THEN
+    RAISE EXCEPTION 'FALHOU: comanda aberta do agendamento sem o serviço com comissão de 30%%';
+  END IF;
+
+  -- Mesmo agendamento de novo: já tem comanda
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_open_order(v_a, NULL, NULL, NULL, current_setting('teste.appt1')::uuid);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_JA_TEM_COMANDA%' THEN
+    RAISE EXCEPTION 'FALHOU: abriu segunda comanda para o mesmo agendamento (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Agendamento de prof2: AGENDAMENTO_NAO_ENCONTRADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_open_order(v_a, NULL, NULL, NULL, '90000000-0000-4000-8000-000000000002');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 abriu comanda de agendamento de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Serviço sem % próprio, prof1 com 60% => 60
+  v_id := pro_add_service_item(v_a, v_o1, v_corte);
+  PERFORM set_config('teste.item_o1', v_id::text, true);
+  IF NOT EXISTS (SELECT 1 FROM pro_my_orders(v_a, v_hoje, v_hoje)
+                 WHERE item_id = v_id AND subtotal = 100 AND commission_pct = 60 AND professional_amount = 60) THEN
+    RAISE EXCEPTION 'FALHOU: serviço sem %% próprio não usou os 60%% de prof1';
+  END IF;
+
+  -- Comanda aberta hoje pela recepção: pode lançar
+  v_id := pro_add_service_item(v_a, 'f0000000-0000-4000-8000-000000000001', v_corte);
+  PERFORM set_config('teste.item_f01', v_id::text, true);
+
+  -- Comanda aberta por ele em outro dia: pode lançar
+  PERFORM pro_add_service_item(v_a, 'f0000000-0000-4000-8000-000000000003', v_corte);
+
+  -- Fechada, de ontem da recepção, ou de outro dia da recepção: COMANDA_NAO_DISPONIVEL
+  FOREACH v_order IN ARRAY ARRAY['f0000000-0000-4000-8000-000000000002',
+                                 'f0000000-0000-4000-8000-000000000005',
+                                 'f0000000-0000-4000-8000-000000000004']::uuid[]
+  LOOP
+    v_err := NULL;
+    BEGIN
+      PERFORM pro_add_service_item(v_a, v_order, v_corte);
+    EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+    END;
+    IF coalesce(v_err, '') NOT LIKE '%COMANDA_NAO_DISPONIVEL%' THEN
+      RAISE EXCEPTION 'FALHOU: prof1 lançou na comanda % (veio: %)', v_order, coalesce(v_err, 'sem erro');
+    END IF;
+  END LOOP;
+
+  -- Serviço inativo: SERVICO_NAO_ENCONTRADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_add_service_item(v_a, v_o1, 'd0000000-0000-4000-8000-000000000002');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%SERVICO_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 lançou serviço inativo (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Comanda sem agendamento: cliente dele (Y) entra; cliente de prof2 (X) não
+  v_id := pro_open_order(v_a, 'e0000000-0000-4000-8000-000000000003', NULL, NULL);
+  IF NOT EXISTS (SELECT 1 FROM pro_open_orders_today(v_a) WHERE order_id = v_id AND is_mine) THEN
+    RAISE EXCEPTION 'FALHOU: comanda avulsa aberta por prof1 não aparece como dele';
+  END IF;
+
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_open_order(v_a, 'e0000000-0000-4000-8000-000000000002', NULL, NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%CLIENTE_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 abriu comanda para cliente que não é dele (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 17: conferência das comandas no banco (como postgres)
+-- -------------------------------------------------------------------------
+RESET ROLE;
+
+DO $$
+DECLARE
+  v_o1 UUID := current_setting('teste.order1')::uuid;
+  v_appt1 UUID := current_setting('teste.appt1')::uuid;
+  v_escova_item UUID;
+BEGIN
+  -- Comanda do agendamento: aberta por prof1, cliente do agendamento, agendamento ligado
+  IF NOT EXISTS (
+    SELECT 1 FROM beauty_orders o
+    JOIN beauty_appointments a ON a.id = v_appt1
+    WHERE o.id = v_o1
+      AND o.company_id = 'a0000000-0000-4000-8000-00000000000a'
+      AND o.status = 'open'
+      AND o.opened_by_professional_id = 'c0000000-0000-4000-8000-000000000001'
+      AND o.customer_id = a.customer_id
+      AND a.order_id = v_o1
+  ) THEN
+    RAISE EXCEPTION 'FALHOU: comanda do agendamento sem prof1 como quem abriu, sem o cliente ou sem ligar o agendamento';
+  END IF;
+
+  -- Item do serviço com 30%: valores e parte do salão
+  SELECT id INTO v_escova_item FROM beauty_order_items
+  WHERE order_id = v_o1 AND service_id = 'd0000000-0000-4000-8000-000000000003'
+    AND professional_id = 'c0000000-0000-4000-8000-000000000001'
+    AND quantity = 1 AND unit_price = 80 AND subtotal = 80
+    AND professional_amount = 24 AND salon_amount = 56 AND settlement_status = 'pending';
+  IF v_escova_item IS NULL THEN
+    RAISE EXCEPTION 'FALHOU: item do agendamento com valores errados';
+  END IF;
+
+  -- Ficha técnica: só o insumo ativo, com nome, unidade e quantidade
+  IF (SELECT count(*) FROM beauty_order_item_materials WHERE order_item_id = v_escova_item) <> 1
+     OR NOT EXISTS (SELECT 1 FROM beauty_order_item_materials
+                    WHERE order_item_id = v_escova_item
+                      AND company_id = 'a0000000-0000-4000-8000-00000000000a'
+                      AND inventory_item_id = '60000000-0000-4000-8000-000000000001'
+                      AND item_name = 'TESTE Tinta' AND unit = 'g' AND quantity = 12.5) THEN
+    RAISE EXCEPTION 'FALHOU: ficha técnica não foi copiada certa (só o insumo ativo)';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM beauty_order_items
+                 WHERE id = current_setting('teste.item_o1')::uuid AND salon_amount = 40) THEN
+    RAISE EXCEPTION 'FALHOU: parte do salão do serviço com 60%% está errada';
+  END IF;
+
+  -- Totais depois de lançar: 80 + 100
+  IF NOT EXISTS (SELECT 1 FROM beauty_orders WHERE id = v_o1 AND total_services = 180 AND total_amount = 180) THEN
+    RAISE EXCEPTION 'FALHOU: total da comanda do agendamento depois de lançar deveria ser 180';
+  END IF;
+  -- f...01: serviços 100 + 100 (prof2) + 100 (prof1) = 300; total = 300 + 20 - 10 = 310
+  IF NOT EXISTS (SELECT 1 FROM beauty_orders WHERE id = 'f0000000-0000-4000-8000-000000000001'
+                 AND total_services = 300 AND total_amount = 310) THEN
+    RAISE EXCEPTION 'FALHOU: total da comanda de hoje da recepção depois de lançar deveria ser 310';
+  END IF;
+
+  -- Lançamentos recusados não deixaram item
+  IF EXISTS (SELECT 1 FROM beauty_order_items
+             WHERE professional_id = 'c0000000-0000-4000-8000-000000000001'
+               AND order_id IN ('f0000000-0000-4000-8000-000000000004', 'f0000000-0000-4000-8000-000000000005')) THEN
+    RAISE EXCEPTION 'FALHOU: lançamento recusado deixou item na comanda';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 18: prof1 remove itens
+-- -------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000003', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_a UUID := 'a0000000-0000-4000-8000-00000000000a';
+  v_err TEXT;
+BEGIN
+  -- Item de prof2: ITEM_NAO_ENCONTRADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_remove_item(v_a, '70000000-0000-4000-8000-000000000003');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%ITEM_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 removeu item de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Item dele já acertado (comanda aberta): recusado
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_remove_item(v_a, '70000000-0000-4000-8000-000000000004');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%ITEM_JA_ACERTADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 removeu item já acertado (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Item dele em comanda fechada: recusado
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_remove_item(v_a, '70000000-0000-4000-8000-000000000001');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%COMANDA_NAO_DISPONIVEL%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 removeu item de comanda fechada (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Itens dele, pendentes, em comanda aberta: remove
+  PERFORM pro_remove_item(v_a, current_setting('teste.item_o1')::uuid);
+  PERFORM pro_remove_item(v_a, current_setting('teste.item_f01')::uuid);
+  IF EXISTS (SELECT 1 FROM pro_my_orders(v_a, '2000-01-01', '2100-12-31')
+             WHERE item_id IN (current_setting('teste.item_o1')::uuid, current_setting('teste.item_f01')::uuid)) THEN
+    RAISE EXCEPTION 'FALHOU: item removido por prof1 continua nas comandas dele';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 19: conferência das remoções no banco (como postgres)
+-- -------------------------------------------------------------------------
+RESET ROLE;
+
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM beauty_order_items
+      WHERE id IN ('70000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000003',
+                   '70000000-0000-4000-8000-000000000004')) <> 3 THEN
+    RAISE EXCEPTION 'FALHOU: remoção recusada apagou item';
+  END IF;
+  -- Depois de remover: comanda do agendamento volta a 80; f...01 a 200 + 20 - 10 = 210
+  IF NOT EXISTS (SELECT 1 FROM beauty_orders WHERE id = current_setting('teste.order1')::uuid
+                 AND total_services = 80 AND total_amount = 80) THEN
+    RAISE EXCEPTION 'FALHOU: total da comanda do agendamento depois de remover deveria ser 80';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM beauty_orders WHERE id = 'f0000000-0000-4000-8000-000000000001'
+                 AND total_services = 200 AND total_amount = 210) THEN
+    RAISE EXCEPTION 'FALHOU: total da comanda de hoje da recepção depois de remover deveria ser 210';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE 20: operador_a é barrado nas funções de escrita; ninguém chama as
+--           internas direto
+-- -------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  json_build_object('sub', '10000000-0000-4000-8000-000000000002', 'role', 'authenticated')::text, true);
+
+DO $$
+DECLARE
+  v_call TEXT;
+  v_bloqueou BOOLEAN;
+BEGIN
+  FOREACH v_call IN ARRAY ARRAY[
+    'SELECT pro_save_appointment(%L, NULL, ''d0000000-0000-4000-8000-000000000001'', ''2026-12-31 10:00-03'', NULL, ''TESTE'', ''11900000000'', NULL)',
+    'SELECT pro_set_appointment_status(%L, ''90000000-0000-4000-8000-000000000001'', ''canceled'')',
+    'SELECT pro_save_block(%L, NULL, ''TESTE'', ''2026-12-31 10:00-03'', ''2026-12-31 11:00-03'', NULL)',
+    'SELECT pro_delete_block(%L, ''91000000-0000-4000-8000-000000000001'')',
+    'SELECT pro_open_order(%L, ''e0000000-0000-4000-8000-000000000003'', NULL, NULL)',
+    'SELECT pro_add_service_item(%L, ''f0000000-0000-4000-8000-000000000001'', ''d0000000-0000-4000-8000-000000000001'')',
+    'SELECT pro_remove_item(%L, ''70000000-0000-4000-8000-000000000003'')']
+  LOOP
+    v_bloqueou := false;
+    BEGIN
+      EXECUTE format(v_call, 'a0000000-0000-4000-8000-00000000000a');
+    EXCEPTION WHEN OTHERS THEN
+      v_bloqueou := SQLERRM LIKE '%NAO_E_PROFISSIONAL%';
+    END;
+    IF NOT v_bloqueou THEN
+      RAISE EXCEPTION 'FALHOU: operador_a não foi barrado com NAO_E_PROFISSIONAL em: %', v_call;
+    END IF;
+  END LOOP;
+
+  FOREACH v_call IN ARRAY ARRAY[
+    'SELECT pro_recalc_order(''f0000000-0000-4000-8000-000000000001'')',
+    'SELECT * FROM pro_resolve_customer(''a0000000-0000-4000-8000-00000000000a'', ''c0000000-0000-4000-8000-000000000001'', NULL, ''TESTE'', ''11900000000'')']
+  LOOP
+    v_bloqueou := false;
+    BEGIN
+      EXECUTE v_call;
+    EXCEPTION WHEN insufficient_privilege THEN
+      v_bloqueou := true;
+    END;
+    IF NOT v_bloqueou THEN
+      RAISE EXCEPTION 'FALHOU: usuário logado consegue chamar função interna direto: %', v_call;
+    END IF;
+  END LOOP;
+END $$;
+
+RESET ROLE;
 
 -- (Tasks 3 e 4: acrescentar novos blocos de teste acima desta linha)
 
