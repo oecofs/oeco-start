@@ -111,6 +111,15 @@ describe("buildRuleSuggestions", () => {
     expect(buildRuleSuggestions([t], [rule({ category_id: "s" })], cats).get("t1")?.categoryId).toBe("s");
     expect(buildRuleSuggestions([t], [rule({ category_id: "bs" })], cats).size).toBe(0);
   });
+  it("so completa, nunca troca", () => {
+    const t = trx({ category_id: "a" });
+    expect(buildRuleSuggestions([t], [rule({ category_id: "a" })], cats).size).toBe(0);
+    expect(buildRuleSuggestions([trx({ category_id: "s" })], [rule({ category_id: "s" })], cats).size).toBe(0);
+    expect(buildRuleSuggestions([trx({ category_id: "zzz" })], [rule()], cats).size).toBe(0);
+    const noop = rule({ id: "pai", text_mode: "exact", text: "cemig distribuicao", category_id: "a" });
+    const filha = rule({ id: "filha", category_id: "s" });
+    expect(buildRuleSuggestions([t], [noop, filha], cats).get("t1")?.ruleId).toBe("filha");
+  });
   it("regra em subcategoria monta nomes pai/filha", () => {
     const s = buildRuleSuggestions([trx()], [rule()], cats).get("t1")!;
     expect(s.categoryId).toBe("s");

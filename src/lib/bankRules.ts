@@ -93,14 +93,17 @@ export function buildRuleSuggestions(
   for (const t of trxs) {
     if (t.is_reconciled || t.is_internal_transfer) continue;
 
+    // Só completa, nunca troca: lançamento com categoria-pai só aceita regra de filha dela;
+    // se já está numa subcategoria (ou numa categoria desconhecida), não há sugestão.
+    if (t.category_id) {
+      const own = byId.get(t.category_id);
+      if (!own || own.parent_id) continue;
+    }
+
     let best: BankRule | null = null;
     for (const r of active) {
       if (!ruleMatches(r, t)) continue;
-      // Lançamento já com categoria-pai só aceita regra daquela categoria ou de uma filha dela.
-      if (t.category_id) {
-        const cat = byId.get(r.category_id)!;
-        if (cat.id !== t.category_id && cat.parent_id !== t.category_id) continue;
-      }
+      if (t.category_id && byId.get(r.category_id)!.parent_id !== t.category_id) continue;
       if (
         !best ||
         ruleConfidence(r) > ruleConfidence(best) ||
