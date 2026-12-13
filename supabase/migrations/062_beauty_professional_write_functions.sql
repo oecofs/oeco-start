@@ -238,18 +238,22 @@ BEGIN
   SELECT * INTO v_customer
   FROM pro_resolve_customer(p_company_id, v_prof, p_customer_id, p_customer_name, p_customer_phone);
 
-  -- Com comanda, o cliente também não muda (cadastro, nome ou telefone)
-  IF p_appointment_id IS NOT NULL AND v_current.order_id IS NOT NULL THEN
-    IF v_customer.r_id IS DISTINCT FROM v_current.customer_id
-       OR (p_customer_id IS NULL AND (
-             v_customer.r_name <> v_current.customer_name
-             OR regexp_replace(v_customer.r_phone, '\D', '', 'g') <> regexp_replace(v_current.customer_phone, '\D', '', 'g')))
-    THEN
-      RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
+  -- Com comanda, o cliente também não muda (cadastro, nome ou telefone).
+  -- IFs aninhados: num agendamento novo v_current não foi preenchido, e o
+  -- PL/pgSQL não garante pular o segundo lado de um AND.
+  IF p_appointment_id IS NOT NULL THEN
+    IF v_current.order_id IS NOT NULL THEN
+      IF v_customer.r_id IS DISTINCT FROM v_current.customer_id
+         OR (p_customer_id IS NULL AND (
+               v_customer.r_name <> v_current.customer_name
+               OR regexp_replace(v_customer.r_phone, '\D', '', 'g') <> regexp_replace(v_current.customer_phone, '\D', '', 'g')))
+      THEN
+        RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
+      END IF;
+      -- mesmo cliente: mantém o nome e o telefone gravados no agendamento
+      v_customer.r_name := v_current.customer_name;
+      v_customer.r_phone := v_current.customer_phone;
     END IF;
-    -- mesmo cliente: mantém o nome e o telefone gravados no agendamento
-    v_customer.r_name := v_current.customer_name;
-    v_customer.r_phone := v_current.customer_phone;
   END IF;
 
   IF p_appointment_id IS NULL THEN
