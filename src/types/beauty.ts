@@ -280,7 +280,7 @@ export interface BeautyScheduleSettings {
 
 
 // -------------------------------------------------------------
-// PROFISSIONAL PARCEIRO — RETORNOS DAS FUNÇÕES pro_* (MIGRATION 058)
+// PROFISSIONAL PARCEIRO — RETORNOS DAS FUNÇÕES pro_* (MIGRATION 060)
 // -------------------------------------------------------------
 
 export interface ProService {

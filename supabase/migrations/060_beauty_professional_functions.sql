@@ -52,7 +52,9 @@ GRANT EXECUTE ON FUNCTION pro_current_professional_id(UUID) TO authenticated;
 -- -------------------------------------------------------------------------
 -- 2. Regra do telefone (interna, sem acesso direto pela API)
 --    Devolve o telefone só se o profissional pode ver telefones E o cliente
---    é dele (tem agendamento ou item de comanda com ele). Senão NULL.
+--    é dele: tem agendamento com ele (pelo cadastro do cliente OU pelo
+--    telefone, comparando só os dígitos) ou item de comanda com ele.
+--    Senão NULL.
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION pro_phone_for(p_professional_id UUID, p_customer_id UUID, p_phone TEXT)
 RETURNS TEXT
@@ -62,22 +64,34 @@ SET search_path = public
 STABLE
 AS $$
   SELECT CASE
-    WHEN p_customer_id IS NOT NULL
-     AND EXISTS (
-       SELECT 1 FROM beauty_professionals bp
-       WHERE bp.id = p_professional_id AND bp.can_view_client_phone
-     )
-     AND (
-       EXISTS (
-         SELECT 1 FROM beauty_appointments a
-         WHERE a.professional_id = p_professional_id AND a.customer_id = p_customer_id
-       )
-       OR EXISTS (
-         SELECT 1 FROM beauty_order_items oi
-         JOIN beauty_orders o ON o.id = oi.order_id
-         WHERE oi.professional_id = p_professional_id AND o.customer_id = p_customer_id
-       )
-     )
+    WHEN EXISTS (
+      SELECT 1 FROM beauty_professionals bp
+      WHERE bp.id = p_professional_id
+        AND bp.can_view_client_phone
+        AND (
+          (p_customer_id IS NOT NULL AND (
+            EXISTS (
+              SELECT 1 FROM beauty_appointments a
+              WHERE a.company_id = bp.company_id
+                AND a.professional_id = bp.id
+                AND a.customer_id = p_customer_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM beauty_order_items oi
+              JOIN beauty_orders o ON o.id = oi.order_id
+              WHERE oi.company_id = bp.company_id
+                AND oi.professional_id = bp.id
+                AND o.customer_id = p_customer_id
+            )
+          ))
+          OR (regexp_replace(coalesce(p_phone, ''), '\D', '', 'g') <> '' AND EXISTS (
+            SELECT 1 FROM beauty_appointments a
+            WHERE a.company_id = bp.company_id
+              AND a.professional_id = bp.id
+              AND regexp_replace(a.customer_phone, '\D', '', 'g') = regexp_replace(p_phone, '\D', '', 'g')
+          ))
+        )
+    )
     THEN p_phone
     ELSE NULL
   END;
@@ -158,7 +172,8 @@ REVOKE ALL ON FUNCTION pro_my_agenda(UUID, TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC
 GRANT EXECUTE ON FUNCTION pro_my_agenda(UUID, TIMESTAMPTZ, TIMESTAMPTZ) TO authenticated;
 
 -- -------------------------------------------------------------------------
--- 5. Busca de clientes: só os que ele já atendeu (agendamento ou item de
+-- 5. Busca de clientes: só os que ele já atendeu (agendamento, pelo cadastro
+--    ou pelo telefone, ou item de
 --    comanda com ele). Termo com 2+ letras, sem diferença de acento ou
 --    maiúscula. Até 20 resultados.
 -- -------------------------------------------------------------------------
@@ -197,6 +212,12 @@ BEGIN
         JOIN beauty_orders o ON o.id = oi.order_id
         WHERE oi.professional_id = v_prof AND o.customer_id = c.id
       )
+      OR (regexp_replace(coalesce(c.phone, ''), '\D', '', 'g') <> '' AND EXISTS (
+        SELECT 1 FROM beauty_appointments a
+        WHERE a.company_id = p_company_id
+          AND a.professional_id = v_prof
+          AND regexp_replace(a.customer_phone, '\D', '', 'g') = regexp_replace(c.phone, '\D', '', 'g')
+      ))
     )
   ORDER BY c.name
   LIMIT 20;

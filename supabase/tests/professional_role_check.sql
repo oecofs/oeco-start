@@ -307,7 +307,11 @@ INSERT INTO beauty_services (id, company_id, name, price, is_active) VALUES
 
 INSERT INTO customers (id, company_id, name, phone) VALUES
   ('e0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Xênia Prado', '11922220000'),
-  ('e0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Júlia Yara',  '11933330000');
+  ('e0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Júlia Yara',  '11933330000'),
+  -- W: ligado a prof1 só pelo telefone (agendamento sem cadastro, telefone com outra formatação)
+  ('e0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Wagner Fone', '11944440000'),
+  -- Z: ligado a prof2 só pelo telefone
+  ('e0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-00000000000a', 'TESTE Zélia Outra', '11955550000');
 
 INSERT INTO beauty_appointments (id, company_id, customer_id, professional_id, service_id, start_time, end_time, customer_name, customer_phone) VALUES
   ('90000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000003',
@@ -315,7 +319,15 @@ INSERT INTO beauty_appointments (id, company_id, customer_id, professional_id, s
    '2026-12-21 10:00-03', '2026-12-21 10:30-03', 'TESTE Júlia Yara', '11933330000'),
   ('90000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-00000000000a', 'e0000000-0000-4000-8000-000000000002',
    'c0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001',
-   '2026-12-21 11:00-03', '2026-12-21 11:30-03', 'TESTE Xênia Prado', '11922220000');
+   '2026-12-21 11:00-03', '2026-12-21 11:30-03', 'TESTE Xênia Prado', '11922220000'),
+  -- de prof1, sem cadastro do cliente (customer_id NULL)
+  ('90000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-00000000000a', NULL,
+   'c0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001',
+   '2026-12-22 09:00-03', '2026-12-22 09:30-03', 'TESTE Wagner Fone', '(11) 94444-0000'),
+  -- de prof2, sem cadastro do cliente (customer_id NULL)
+  ('90000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-00000000000a', NULL,
+   'c0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001',
+   '2026-12-21 15:00-03', '2026-12-21 15:30-03', 'TESTE Zélia Outra', '11 95555-0000');
 
 INSERT INTO beauty_schedule_blocks (id, company_id, professional_id, title, start_time, end_time) VALUES
   ('91000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-00000000000a', 'c0000000-0000-4000-8000-000000000001',
@@ -366,19 +378,24 @@ BEGIN
     RAISE EXCEPTION 'FALHOU: pro_current_professional_id não devolve o cadastro de prof1';
   END IF;
 
-  -- Agenda: 2 agendamentos + 1 bloqueio dele; nada de prof2
+  -- Agenda: 3 agendamentos + 1 bloqueio dele; nada de prof2
   SELECT count(*) INTO v_count FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03');
-  IF v_count <> 3 THEN
-    RAISE EXCEPTION 'FALHOU: agenda de prof1 deveria ter 3 linhas, veio %', v_count;
+  IF v_count <> 4 THEN
+    RAISE EXCEPTION 'FALHOU: agenda de prof1 deveria ter 4 linhas, veio %', v_count;
   END IF;
   IF EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
-             WHERE id IN ('90000000-0000-4000-8000-000000000002', '91000000-0000-4000-8000-000000000002')) THEN
+             WHERE id IN ('90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000004',
+                          '91000000-0000-4000-8000-000000000002')) THEN
     RAISE EXCEPTION 'FALHOU: agenda de prof1 traz agendamento ou bloqueio de prof2';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
                  WHERE id = '90000000-0000-4000-8000-000000000001' AND kind = 'appointment'
                    AND title = 'TESTE Corte' AND customer_phone IS NULL) THEN
     RAISE EXCEPTION 'FALHOU: agendamento de Y na agenda de prof1 sem título do serviço ou com telefone visível';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+                 WHERE id = '90000000-0000-4000-8000-000000000003' AND customer_phone IS NULL) THEN
+    RAISE EXCEPTION 'FALHOU: agendamento sem cadastro de prof1 mostra telefone sem permissão';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-19 00:00-03', '2026-12-23 00:00-03')
                  WHERE id = '91000000-0000-4000-8000-000000000001' AND kind = 'block') THEN
@@ -399,8 +416,16 @@ BEGIN
     RAISE EXCEPTION 'FALHOU: prof1 acha o cliente X (só atendido por prof2)';
   END IF;
   SELECT count(*) INTO v_count FROM pro_search_customers(v_a, 'teste');
-  IF v_count <> 2 THEN
-    RAISE EXCEPTION 'FALHOU: busca "teste" de prof1 deveria achar 2 clientes dele, achou %', v_count;
+  IF v_count <> 3 THEN
+    RAISE EXCEPTION 'FALHOU: busca "teste" de prof1 deveria achar 3 clientes dele, achou %', v_count;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'wagner')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000004' AND phone IS NULL) THEN
+    RAISE EXCEPTION 'FALHOU: busca não acha cliente ligado a prof1 só pelo telefone (ou mostra telefone sem permissão)';
+  END IF;
+  SELECT count(*) INTO v_count FROM pro_search_customers(v_a, 'zelia');
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FALHOU: prof1 acha cliente ligado só a prof2 pelo telefone';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pro_search_customers(v_a, 'JULIA')
                  WHERE customer_id = 'e0000000-0000-4000-8000-000000000003' AND phone IS NULL) THEN
@@ -497,6 +522,25 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pro_search_customers('a0000000-0000-4000-8000-00000000000a', 'júlia')
                  WHERE customer_id = 'e0000000-0000-4000-8000-000000000003' AND phone = '11933330000') THEN
     RAISE EXCEPTION 'FALHOU: com permissão, prof1 não vê o telefone de Y na busca';
+  END IF;
+  -- (a) agendamento dele sem cadastro do cliente: telefone aparece
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda('a0000000-0000-4000-8000-00000000000a', '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+                 WHERE id = '90000000-0000-4000-8000-000000000003' AND customer_phone = '(11) 94444-0000') THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 não vê o telefone do agendamento dele sem cadastro';
+  END IF;
+  -- (b) cliente ligado a ele só pelo telefone: aparece na busca, com telefone
+  IF NOT EXISTS (SELECT 1 FROM pro_search_customers('a0000000-0000-4000-8000-00000000000a', 'wagner')
+                 WHERE customer_id = 'e0000000-0000-4000-8000-000000000004' AND phone = '11944440000') THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 não acha (com telefone) o cliente ligado a ele só pelo telefone';
+  END IF;
+  -- (c) clientes só de prof2 (por cadastro ou por telefone): continuam fora
+  IF EXISTS (SELECT 1 FROM pro_search_customers('a0000000-0000-4000-8000-00000000000a', 'xenia'))
+     OR EXISTS (SELECT 1 FROM pro_search_customers('a0000000-0000-4000-8000-00000000000a', 'zelia')) THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 acha cliente que é só de prof2';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pro_my_agenda('a0000000-0000-4000-8000-00000000000a', '2026-12-19 00:00-03', '2026-12-23 00:00-03')
+             WHERE customer_phone IN ('11922220000', '11 95555-0000')) THEN
+    RAISE EXCEPTION 'FALHOU: com permissão, prof1 vê telefone de cliente que é só de prof2';
   END IF;
 END $$;
 
