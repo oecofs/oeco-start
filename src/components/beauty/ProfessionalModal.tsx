@@ -78,6 +78,10 @@ export default function ProfessionalModal({
     professionalToEdit?.deduct_product_cost ?? false
   );
 
+  const [canViewClientPhone, setCanViewClientPhone] = useState(
+    professionalToEdit?.can_view_client_phone ?? false
+  );
+
   const [workingHours, setWorkingHours] = useState<BeautyWeeklyWorkingHours>(
     professionalToEdit?.working_hours || DEFAULT_WORKING_HOURS
   );
@@ -130,6 +134,7 @@ export default function ProfessionalModal({
         default_commission_pct: parseFloat(commissionPct) || 50,
         deduct_card_fee: deductCardFee,
         deduct_product_cost: deductProductCost,
+        can_view_client_phone: canViewClientPhone,
         working_hours: workingHours,
         break_times: breakTimes,
       });
@@ -277,6 +282,35 @@ export default function ProfessionalModal({
                     </span>
                   </label>
                 </div>
+
+                {professionalToEdit && (
+                  <div className="sm:col-span-2 bg-slate-50 border border-gray-200/80 rounded-xl p-3 space-y-2">
+                    <span className="block text-xs font-bold text-gray-800">
+                      Acesso ao app:{" "}
+                      <span
+                        className={professionalToEdit.user_id ? "text-emerald-700" : "text-gray-500"}
+                      >
+                        {professionalToEdit.user_id ? "Com acesso ao app" : "Sem acesso ao app"}
+                      </span>
+                    </span>
+                    {!professionalToEdit.user_id && (
+                      <span className="block text-[11px] text-gray-500">
+                        Para liberar, convide-o em Equipe como Profissional parceiro.
+                      </span>
+                    )}
+                    <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={canViewClientPhone}
+                        onChange={(e) => setCanViewClientPhone(e.target.checked)}
+                        className="mt-0.5 rounded border-gray-300 text-primary focus:ring-primary/20"
+                      />
+                      <span>
+                        <strong>Pode ver o telefone dos clientes que atende</strong>
+                      </span>
+                    </label>
+                  </div>
+                )}
 
                 <div className="sm:col-span-2 bg-slate-50 border border-gray-200/80 rounded-xl p-3">
                   <div className="flex items-center justify-between mb-2">

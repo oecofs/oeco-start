@@ -18,6 +18,7 @@ export interface BeautyProfessional {
   id: string;
   company_id: string;
   user_id?: string | null;
+  can_view_client_phone?: boolean;
   name: string;
   cpf_cnpj?: string | null;
   phone?: string | null;

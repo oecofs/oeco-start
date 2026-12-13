@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buildConfirmLink, canGrantRole } from "@/lib/auth-links";
+import { validateProfessionalInvite } from "@/lib/beauty/proInvite";
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { companyId, email, role = "operator" } = body;
+    const { companyId, email, role = "operator", professionalId, canViewClientPhone } = body;
 
     if (!companyId || !email) {
       return NextResponse.json(
@@ -65,7 +66,7 @@ export async function POST(request: Request) {
     }
 
     // 3. Obtém cliente Admin com Service Role
-    let adminClient;
+    let adminClient: ReturnType<typeof createAdminClient>;
     try {
       adminClient = createAdminClient();
     } catch (e: any) {
@@ -76,6 +77,53 @@ export async function POST(request: Request) {
         },
         { status: 500 }
       );
+    }
+
+    // Profissional parceiro: o login precisa ficar ligado a um cadastro da própria empresa.
+    // Confere tudo no servidor ANTES de vincular ou convidar (nada vindo do navegador é confiável).
+    const isProfessionalInvite = role === "professional";
+    if (isProfessionalInvite) {
+      if (typeof professionalId !== "string" || !professionalId) {
+        return NextResponse.json({ error: "Escolha o cadastro do profissional." }, { status: 400 });
+      }
+      const { data: beautyModule } = await adminClient
+        .from("company_modules")
+        .select("is_enabled")
+        .eq("company_id", companyId)
+        .eq("module_key", "beauty")
+        .maybeSingle();
+      const { data: proRow } = await adminClient
+        .from("beauty_professionals")
+        .select("company_id, user_id, is_active")
+        .eq("id", professionalId)
+        .maybeSingle();
+      const proError = validateProfessionalInvite({
+        beautyEnabled: Boolean(beautyModule?.is_enabled),
+        professional: proRow ?? null,
+        companyId,
+      });
+      if (proError) {
+        return NextResponse.json({ error: proError }, { status: 400 });
+      }
+    }
+
+    // Grava o vínculo do login com o cadastro do profissional (só depois de ter o userId)
+    async function linkProfessional(userId: string | null | undefined) {
+      if (!isProfessionalInvite || !userId) return null;
+      const { error: proErr } = await adminClient
+        .from("beauty_professionals")
+        .update({ user_id: userId, can_view_client_phone: canViewClientPhone === true })
+        .eq("id", professionalId)
+        .eq("company_id", companyId)
+        .is("user_id", null);
+      if (proErr) {
+        console.error("Erro ao ligar profissional ao login:", proErr.message);
+        return NextResponse.json(
+          { error: "O convite foi enviado, mas não foi possível ligar o login ao cadastro do profissional. Tente novamente." },
+          { status: 500 }
+        );
+      }
+      return null;
     }
 
     // Endereço do app usado nos links
@@ -128,6 +176,9 @@ export async function POST(request: Request) {
         .eq("company_id", companyId)
         .eq("id", linkData.member_id)
         .single();
+
+      const linkFail = await linkProfessional(linkedUser?.user_id);
+      if (linkFail) return linkFail;
 
       const { data: existing } = linkedUser?.user_id
         ? await adminClient.auth.admin.getUserById(linkedUser.user_id)
@@ -229,6 +280,9 @@ export async function POST(request: Request) {
           { status: 500 }
         );
       }
+
+      const linkFail = await linkProfessional(finalUserId);
+      if (linkFail) return linkFail;
     }
 
     return NextResponse.json({
