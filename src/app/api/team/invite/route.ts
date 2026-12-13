@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { buildConfirmLink, canGrantRole } from "@/lib/auth-links";
 
 export async function POST(request: Request) {
   try {
@@ -55,6 +56,14 @@ export async function POST(request: Request) {
       );
     }
 
+    // Só papéis conhecidos; "master" só pode ser dado por quem já é master
+    if (!canGrantRole(role, isUserMaster)) {
+      return NextResponse.json(
+        { error: "Papel inválido ou sem permissão para concedê-lo." },
+        { status: 403 }
+      );
+    }
+
     // 3. Obtém cliente Admin com Service Role
     let adminClient;
     try {
@@ -69,8 +78,31 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Primeiro, tenta vincular se o usuário já estiver cadastrado no sistema
-    const { data: linkData, error: linkErr } = await adminClient.rpc(
+    // Endereço do app usado nos links
+    const originHeader = request.headers.get("origin");
+    const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+    const forwardedHost = request.headers.get("x-forwarded-host") || request.headers.get("host");
+
+    let appUrl = process.env.NEXT_PUBLIC_APP_URL;
+    if (!appUrl) {
+      if (originHeader) {
+        appUrl = originHeader;
+      } else if (forwardedHost) {
+        appUrl = `${forwardedProto}://${forwardedHost}`;
+      } else {
+        appUrl = "https://app.oecofs.com";
+      }
+    }
+    appUrl = appUrl.replace(/\/$/, "");
+
+    // O redirecionamento vai obrigatoriamente para o /auth/callback autenticar a sessão via PKCE
+    // e em seguida direciona para /auth/reset-password?type=invite para o usuário definir sua senha inicial
+    const safeNext = encodeURIComponent("/auth/reset-password?type=invite");
+    const redirectTo = `${appUrl}/auth/callback?next=${safeNext}`;
+
+    // 4. Primeiro, tenta vincular se o usuário já estiver cadastrado no sistema.
+    // Usa o cliente de quem convida: a função confere as permissões via auth.uid().
+    const { data: linkData, error: linkErr } = await supabase.rpc(
       "add_company_member_by_email",
       {
         p_company_id: companyId,
@@ -79,7 +111,16 @@ export async function POST(request: Request) {
       }
     );
 
-    if (!linkErr && linkData?.success) {
+    // Qualquer erro aqui encerra: nunca seguir adiante sem saber se a conta já existe
+    if (linkErr) {
+      console.error("Erro ao vincular membro:", linkErr.message);
+      return NextResponse.json(
+        { error: "Não foi possível vincular este e-mail à empresa. Tente novamente." },
+        { status: 400 }
+      );
+    }
+
+    if (linkData?.success) {
       // Busca o user_id do usuário vinculado para que a interface possa associar as permissões de módulos
       const { data: linkedUser } = await adminClient
         .from("user_companies")
@@ -88,23 +129,38 @@ export async function POST(request: Request) {
         .eq("id", linkData.member_id)
         .single();
 
+      const { data: existing } = linkedUser?.user_id
+        ? await adminClient.auth.admin.getUserById(linkedUser.user_id)
+        : { data: null };
+
+      if (existing?.user?.last_sign_in_at) {
+        return NextResponse.json({
+          success: true,
+          isNewUser: false,
+          userId: linkedUser?.user_id,
+          message: `Usuário "${emailClean}" já possuía cadastro e foi vinculado à empresa com sucesso!`,
+        });
+      }
+
+      // Conta já existe mas a pessoa nunca entrou: reenvia o convite SÓ por e-mail.
+      // Nunca devolvemos link de uma conta já existente para quem convida
+      // (ela pode ter acesso a outras empresas).
+      const { error: resendErr } = await adminClient.auth.admin.inviteUserByEmail(emailClean, {
+        redirectTo,
+      });
+
       return NextResponse.json({
         success: true,
         isNewUser: false,
         userId: linkedUser?.user_id,
-        message: `Usuário "${emailClean}" já possuía cadastro e foi vinculado à empresa com sucesso!`,
+        emailSent: !resendErr,
+        message: resendErr
+          ? `Usuário "${emailClean}" foi vinculado, mas não conseguimos reenviar o e-mail de convite. Peça para a pessoa usar "Esqueci minha senha" na tela de login.`
+          : `Usuário "${emailClean}" foi vinculado e o convite foi reenviado por e-mail.`,
       });
     }
 
-    // 5. Se o usuário ainda não existe, tenta o convite
-    const requestOrigin = request.headers.get("origin") || request.headers.get("host");
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      (requestOrigin?.startsWith("http") ? requestOrigin : `https://${requestOrigin}`) ||
-      "https://app.oecofs.com";
-
-    const redirectTo = `${appUrl.replace(/\/$/, "")}/auth/reset-password`;
-
+    // 5. O usuário ainda não existe: cria e envia o convite
     let finalUserId: string | null = null;
     let inviteLink: string | null = null;
     let emailSent = false;
@@ -116,6 +172,7 @@ export async function POST(request: Request) {
         data: {
           role,
           company_id: companyId,
+          must_set_password: true,
         },
       });
 
@@ -138,43 +195,26 @@ export async function POST(request: Request) {
             data: {
               role,
               company_id: companyId,
+              must_set_password: true,
             },
           },
         });
 
       if (!genError && genData?.user?.id) {
         finalUserId = genData.user.id;
-        inviteLink = genData.properties?.action_link || null;
+        inviteLink = buildConfirmLink(appUrl, genData.properties.hashed_token, "invite");
       } else {
-        // Se ainda falhar (ex: usuário já existe em auth.users), gera link de primeiro acesso / recuperação
-        const { data: recoveryData, error: recoveryError } =
-          await adminClient.auth.admin.generateLink({
-            type: "recovery",
-            email: emailClean,
-            options: {
-              redirectTo,
-            },
-          });
-
-        if (recoveryError || !recoveryData?.user?.id) {
-          return NextResponse.json(
-            {
-              error: `Erro ao enviar convite: ${
-                inviteError?.message || genError?.message || recoveryError?.message
-              }`,
-            },
-            { status: 400 }
-          );
-        }
-
-        finalUserId = recoveryData.user.id;
-        inviteLink = recoveryData.properties?.action_link || null;
+        // Nunca gerar link de recuperação aqui: daria a quem convida acesso a uma conta existente
+        return NextResponse.json(
+          { error: `Erro ao enviar convite: ${inviteError?.message || genError?.message}` },
+          { status: 400 }
+        );
       }
     }
 
     if (finalUserId) {
       // Pré-vincula o usuário na tabela user_companies
-      await adminClient.from("user_companies").upsert(
+      const { error: upsertErr } = await adminClient.from("user_companies").upsert(
         {
           user_id: finalUserId,
           company_id: companyId,
@@ -182,6 +222,13 @@ export async function POST(request: Request) {
         },
         { onConflict: "user_id,company_id" }
       );
+      if (upsertErr) {
+        console.error("Erro ao vincular novo usuário:", upsertErr.message);
+        return NextResponse.json(
+          { error: "Convite criado, mas não foi possível vincular à empresa. Tente novamente." },
+          { status: 500 }
+        );
+      }
     }
 
     return NextResponse.json({
