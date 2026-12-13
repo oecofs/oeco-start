@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { type EmailOtpType } from "@supabase/supabase-js";
+import { isLinkType } from "@/lib/auth-links";
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
@@ -46,7 +47,7 @@ export async function GET(request: Request) {
     }
   }
   // 2. Fluxo OTP / Token Hash (suporte a templates de e-mail OTP de convite ou recuperação)
-  else if (token_hash && type) {
+  else if (token_hash && isLinkType(type)) {
     const { error: verifyError } = await supabase.auth.verifyOtp({
       token_hash,
       type,
