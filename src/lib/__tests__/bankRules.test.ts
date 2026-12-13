@@ -1,0 +1,137 @@
+import { describe, it, expect } from "vitest";
+import {
+  normalizeRuleText,
+  ruleConfidence,
+  ruleMatches,
+  buildRuleSuggestions,
+  type BankRule,
+  type RuleCategory,
+} from "../bankRules";
+
+const rule = (o: Partial<BankRule> = {}): BankRule => ({
+  id: "r1",
+  direction: "expense",
+  text_mode: "contains",
+  text: "cemig",
+  amount_mode: "any",
+  amount_min: null,
+  amount_max: null,
+  category_id: "s",
+  cost_center: null,
+  status: "active",
+  created_at: "2026-01-01T00:00:00Z",
+  ...o,
+});
+
+const cats: RuleCategory[] = [
+  { id: "a", parent_id: null, name: "Aluguel", type: "expense", cost_center: "Matriz" },
+  { id: "s", parent_id: "a", name: "Sala", type: "expense" },
+  { id: "b", parent_id: null, name: "Energia", type: "expense" },
+  { id: "bs", parent_id: "b", name: "Cemig", type: "expense" },
+];
+
+const trx = (o: Record<string, unknown> = {}) => ({
+  id: "t1",
+  description: "CEMIG DISTRIBUICAO",
+  amount: -100,
+  category_id: null as string | null,
+  is_reconciled: false,
+  is_internal_transfer: false,
+  ...o,
+});
+
+describe("ruleConfidence", () => {
+  it("retorna os 6 valores da tabela", () => {
+    expect(ruleConfidence({ text_mode: "exact", amount_mode: "exact" })).toBe(95);
+    expect(ruleConfidence({ text_mode: "exact", amount_mode: "range" })).toBe(90);
+    expect(ruleConfidence({ text_mode: "exact", amount_mode: "any" })).toBe(85);
+    expect(ruleConfidence({ text_mode: "contains", amount_mode: "exact" })).toBe(80);
+    expect(ruleConfidence({ text_mode: "contains", amount_mode: "range" })).toBe(75);
+    expect(ruleConfidence({ text_mode: "contains", amount_mode: "any" })).toBe(70);
+  });
+});
+
+describe("normalizeRuleText", () => {
+  it("minuscula, sem acento, espacos colapsados", () => {
+    expect(normalizeRuleText("  Cemig   Distribuição ")).toBe("cemig distribuicao");
+  });
+});
+
+describe("ruleMatches", () => {
+  it("exato casa ignorando caixa, acento e espacos", () => {
+    const r = rule({ text_mode: "exact", text: "CEMIG DISTRIBUICAO" });
+    expect(ruleMatches(r, { description: "cemig  distribuição", amount: -10 })).toBe(true);
+    expect(ruleMatches(r, { description: "CEMIG DISTRIBUICAO SA", amount: -10 })).toBe(false);
+  });
+  it("contem casa trecho da descricao", () => {
+    const r = rule({ text: "ifood" });
+    expect(ruleMatches(r, { description: "PIX IFOOD.COM 1234", amount: -10 })).toBe(true);
+  });
+  it("respeita a direcao e nao casa valor zero", () => {
+    expect(ruleMatches(rule(), { description: "cemig", amount: 50 })).toBe(false);
+    expect(ruleMatches(rule({ direction: "income" }), { description: "cemig", amount: -50 })).toBe(false);
+    expect(ruleMatches(rule({ direction: "income" }), { description: "cemig", amount: 50 })).toBe(true);
+    expect(ruleMatches(rule(), { description: "cemig", amount: 0 })).toBe(false);
+    expect(ruleMatches(rule({ direction: "income" }), { description: "cemig", amount: 0 })).toBe(false);
+  });
+  it("valor exato", () => {
+    const r = rule({ amount_mode: "exact", amount_min: 1500, amount_max: 1500 });
+    expect(ruleMatches(r, { description: "cemig", amount: -1500.0 })).toBe(true);
+    expect(ruleMatches(r, { description: "cemig", amount: -1500.02 })).toBe(false);
+  });
+  it("faixa de valor inclui as pontas", () => {
+    const r = rule({ amount_mode: "range", amount_min: 100, amount_max: 200 });
+    expect(ruleMatches(r, { description: "cemig", amount: -100 })).toBe(true);
+    expect(ruleMatches(r, { description: "cemig", amount: -200 })).toBe(true);
+    expect(ruleMatches(r, { description: "cemig", amount: -200.01 })).toBe(false);
+  });
+});
+
+describe("buildRuleSuggestions", () => {
+  it("regra pausada ou ignorada nao sugere", () => {
+    for (const status of ["paused", "ignored"] as const) {
+      expect(buildRuleSuggestions([trx()], [rule({ status })], cats).size).toBe(0);
+    }
+  });
+  it("transferencia ou conciliada nao recebe sugestao", () => {
+    expect(buildRuleSuggestions([trx({ is_internal_transfer: true })], [rule()], cats).size).toBe(0);
+    expect(buildRuleSuggestions([trx({ is_reconciled: true })], [rule()], cats).size).toBe(0);
+  });
+  it("maior confianca vence; empate vence a mais nova", () => {
+    const high = rule({ id: "hi", text_mode: "exact", text: "cemig distribuicao", category_id: "s" });
+    const low = rule({ id: "lo", category_id: "bs" });
+    expect(buildRuleSuggestions([trx()], [low, high], cats).get("t1")?.ruleId).toBe("hi");
+    const old = rule({ id: "old", created_at: "2026-01-01T00:00:00Z" });
+    const recent = rule({ id: "new", created_at: "2026-03-01T00:00:00Z" });
+    expect(buildRuleSuggestions([trx()], [old, recent], cats).get("t1")?.ruleId).toBe("new");
+    expect(buildRuleSuggestions([trx()], [recent, old], cats).get("t1")?.ruleId).toBe("new");
+  });
+  it("trx com categoria-pai so aceita regra de filha dela", () => {
+    const t = trx({ category_id: "a" });
+    expect(buildRuleSuggestions([t], [rule({ category_id: "s" })], cats).get("t1")?.categoryId).toBe("s");
+    expect(buildRuleSuggestions([t], [rule({ category_id: "bs" })], cats).size).toBe(0);
+  });
+  it("regra em subcategoria monta nomes pai/filha", () => {
+    const s = buildRuleSuggestions([trx()], [rule()], cats).get("t1")!;
+    expect(s.categoryId).toBe("s");
+    expect(s.categoryName).toBe("Aluguel");
+    expect(s.subcategoryId).toBe("s");
+    expect(s.subcategoryName).toBe("Sala");
+    expect(s.costCenter).toBeNull();
+  });
+  it("regra em categoria sem pai e centro de custo", () => {
+    const s = buildRuleSuggestions([trx()], [rule({ category_id: "a" })], cats).get("t1")!;
+    expect(s.categoryId).toBe("a");
+    expect(s.categoryName).toBe("Aluguel");
+    expect(s.subcategoryId).toBeNull();
+    expect(s.subcategoryName).toBeNull();
+    expect(s.costCenter).toBe("Matriz");
+    const s2 = buildRuleSuggestions([trx()], [rule({ category_id: "a", cost_center: "Filial" })], cats).get("t1")!;
+    expect(s2.costCenter).toBe("Filial");
+  });
+  it("reason mostra o texto como guardado", () => {
+    expect(buildRuleSuggestions([trx()], [rule()], cats).get("t1")?.reason).toBe('Regra: contém "cemig" · 70%');
+    const ex = rule({ text_mode: "exact", text: "CEMIG DISTRIBUICAO" });
+    expect(buildRuleSuggestions([trx()], [ex], cats).get("t1")?.reason).toBe('Regra: exato "CEMIG DISTRIBUICAO" · 85%');
+  });
+});
