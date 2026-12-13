@@ -2,6 +2,11 @@
 
 export type LinkType = "invite" | "recovery";
 
+// Só aceitamos links de convite e de recuperação de senha.
+export function isLinkType(type: unknown): type is LinkType {
+  return type === "invite" || type === "recovery";
+}
+
 // Link do próprio app (não o do Supabase): abre /auth/confirm, que valida o
 // token no navegador. Funciona em qualquer aparelho, sem depender de cookie.
 export function buildConfirmLink(appUrl: string, hashedToken: string, type: LinkType): string {
@@ -20,8 +25,8 @@ export function confirmDestination(type: string): string {
 const ROLES = ["master", "admin", "operator", "viewer"];
 
 // Quem convida só pode dar papéis conhecidos; "master" só quem já é master.
-export function canGrantRole(role: string, inviterIsMaster: boolean): boolean {
-  if (!ROLES.includes(role)) return false;
+export function canGrantRole(role: unknown, inviterIsMaster: boolean): boolean {
+  if (typeof role !== "string" || !ROLES.includes(role)) return false;
   if (role === "master") return inviterIsMaster;
   return true;
 }

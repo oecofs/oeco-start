@@ -79,8 +79,13 @@ export default function ResetPasswordPage() {
 
         // Links antigos do Supabase trazem a sessão no "#" da URL (fluxo implícito),
         // que o cliente PKCE recusa. Lemos os tokens e criamos a sessão manualmente.
+        // Só se ninguém estiver logado neste navegador: assim um link de terceiros
+        // não troca a conta de quem já está usando o sistema.
         const hashSession = parseHashSession(window.location.hash);
-        if (hashSession) {
+        const {
+          data: { session: currentSession },
+        } = await supabase.auth.getSession();
+        if (hashSession && !currentSession) {
           if (hashSession.type === "invite") setIsInviteFlow(true);
           const { error: setErr } = await supabase.auth.setSession({
             access_token: hashSession.access_token,

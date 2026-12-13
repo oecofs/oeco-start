@@ -4,10 +4,10 @@ export const dynamic = "force-dynamic";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { type EmailOtpType } from "@supabase/supabase-js";
+
 import { createClient } from "@/lib/supabase/client";
 import { getWhiteLabelConfig } from "@/lib/whitelabel";
-import { confirmDestination } from "@/lib/auth-links";
+import { confirmDestination, isLinkType } from "@/lib/auth-links";
 
 // Página de destino dos links de convite e de "esqueci minha senha".
 // O token só é usado quando a pessoa clica no botão: assim os robôs de
@@ -30,16 +30,16 @@ export default function ConfirmPage() {
   }, []);
 
   const isInvite = type === "invite";
-  const validLink = Boolean(tokenHash && type);
+  const validLink = Boolean(tokenHash) && isLinkType(type);
 
   async function handleContinue() {
-    if (!tokenHash || !type) return;
+    if (!tokenHash || !isLinkType(type)) return;
     setVerifying(true);
     setError("");
 
     const { error: verifyError } = await supabase.auth.verifyOtp({
       token_hash: tokenHash,
-      type: type as EmailOtpType,
+      type,
     });
 
     if (verifyError) {
