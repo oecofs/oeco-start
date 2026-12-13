@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { getWhiteLabelConfig } from "@/lib/whitelabel";
+import { parseHashSession } from "@/lib/auth-links";
 
 export default function ResetPasswordPage() {
   const wl = getWhiteLabelConfig();
@@ -43,8 +44,11 @@ export default function ResetPasswordPage() {
         const code = url.searchParams.get("code");
         const type = url.searchParams.get("type");
         const from = url.searchParams.get("from");
-        const error = url.searchParams.get("error");
-        const errorDesc = url.searchParams.get("error_description");
+        // Erros podem vir na query (?error=) ou no "#" (links antigos do Supabase)
+        const hashParams = new URLSearchParams(url.hash.replace(/^#/, ""));
+        const error = url.searchParams.get("error") || hashParams.get("error");
+        const errorDesc =
+          url.searchParams.get("error_description") || hashParams.get("error_description");
 
         if (from === "obras") {
           setIsFromObras(true);
@@ -69,6 +73,27 @@ export default function ResetPasswordPage() {
           const { error: exchangeErr } = await supabase.auth.exchangeCodeForSession(code);
           if (exchangeErr) {
             console.error("Falha ao trocar código por sessão em reset-password:", exchangeErr);
+            setUrlErrorMessage("O link de acesso é inválido ou expirou. Solicite um novo link abaixo.");
+          }
+        }
+
+        // Links antigos do Supabase trazem a sessão no "#" da URL (fluxo implícito),
+        // que o cliente PKCE recusa. Lemos os tokens e criamos a sessão manualmente.
+        // Só se ninguém estiver logado neste navegador: assim um link de terceiros
+        // não troca a conta de quem já está usando o sistema.
+        const hashSession = parseHashSession(window.location.hash);
+        const {
+          data: { session: currentSession },
+        } = await supabase.auth.getSession();
+        if (hashSession && !currentSession) {
+          if (hashSession.type === "invite") setIsInviteFlow(true);
+          const { error: setErr } = await supabase.auth.setSession({
+            access_token: hashSession.access_token,
+            refresh_token: hashSession.refresh_token,
+          });
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          if (setErr) {
+            console.error("Falha ao criar sessão a partir do link:", setErr);
             setUrlErrorMessage("O link de acesso é inválido ou expirou. Solicite um novo link abaixo.");
           }
         }
