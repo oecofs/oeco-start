@@ -5,6 +5,7 @@
  * que sugerem uma categoria para lançamentos do extrato.
  */
 import type { CategoryNode } from "./reconciliation";
+import { cleanBankDescription } from "./categorizer";
 
 export type RuleCategory = CategoryNode & {
   name: string;
@@ -130,4 +131,100 @@ export function buildRuleSuggestions(
     });
   }
   return result;
+}
+
+export type HistoryRow = {
+  description: string;
+  amount: number;
+  category_id: string | null;
+  cost_center: string | null;
+  is_reconciled: boolean;
+  is_internal_transfer?: boolean | null;
+};
+
+export type SuggestedRule = Omit<BankRule, "id" | "status" | "created_at"> & {
+  occurrences: number;
+  key: string;
+};
+
+const MIN_OCCURRENCES = 3;
+const MIN_TEXT_LENGTH = 4;
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+function longestCommonSubstring(strs: string[]): string {
+  const base = strs.reduce((a, b) => (b.length < a.length ? b : a));
+  for (let len = base.length; len > 0; len--) {
+    for (let i = 0; i + len <= base.length; i++) {
+      const sub = base.slice(i, i + len);
+      if (sub.trim().length < MIN_TEXT_LENGTH) continue;
+      if (strs.every((s) => s.includes(sub))) return sub.trim();
+    }
+  }
+  return "";
+}
+
+export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]): SuggestedRule[] {
+  const groups = new Map<string, { direction: "income" | "expense"; category_id: string; rows: HistoryRow[] }>();
+  for (const h of history) {
+    if (!h.is_reconciled || h.is_internal_transfer || !h.category_id || h.amount === 0) continue;
+    const direction = h.amount > 0 ? "income" : "expense";
+    const key = `${direction}|${h.category_id}|${cleanBankDescription(h.description)}`;
+    const g = groups.get(key);
+    if (g) g.rows.push(h);
+    else groups.set(key, { direction, category_id: h.category_id, rows: [h] });
+  }
+
+  const existing = new Set(rules.map((r) => `${r.direction}|${normalizeRuleText(r.text)}`));
+  const out: SuggestedRule[] = [];
+
+  for (const [key, g] of groups) {
+    if (g.rows.length < MIN_OCCURRENCES) continue;
+
+    const descs = g.rows.map((r) => normalizeRuleText(r.description));
+    const allEqual = descs.every((d) => d === descs[0]);
+    const text = allEqual ? descs[0] : longestCommonSubstring(descs);
+    if (text.length < MIN_TEXT_LENGTH) continue;
+    if (existing.has(`${g.direction}|${normalizeRuleText(text)}`)) continue;
+
+    const abs = g.rows.map((r) => Math.abs(r.amount));
+    const min = Math.min(...abs);
+    const max = Math.max(...abs);
+    let amount_mode: BankRule["amount_mode"] = "any";
+    let amount_min: number | null = null;
+    let amount_max: number | null = null;
+    if (round2(max - min) === 0) {
+      amount_mode = "exact";
+      amount_min = amount_max = min;
+    } else if (max / min <= 1.5) {
+      amount_mode = "range";
+      amount_min = Math.floor(round2(min * 0.9));
+      amount_max = Math.ceil(round2(max * 1.1));
+    }
+
+    const counts = new Map<string, number>();
+    for (const r of g.rows) if (r.cost_center) counts.set(r.cost_center, (counts.get(r.cost_center) ?? 0) + 1);
+    let cost_center: string | null = null;
+    let best = 0;
+    for (const [cc, n] of counts) {
+      if (n > best) {
+        best = n;
+        cost_center = cc;
+      }
+    }
+
+    out.push({
+      direction: g.direction,
+      text_mode: allEqual ? "exact" : "contains",
+      text,
+      amount_mode,
+      amount_min,
+      amount_max,
+      category_id: g.category_id,
+      cost_center,
+      occurrences: g.rows.length,
+      key,
+    });
+  }
+  return out.sort((a, b) => b.occurrences - a.occurrences);
 }

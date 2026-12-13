@@ -4,6 +4,8 @@ import {
   ruleConfidence,
   ruleMatches,
   buildRuleSuggestions,
+  suggestRulesFromHistory,
+  type HistoryRow,
   type BankRule,
   type RuleCategory,
 } from "../bankRules";
@@ -142,5 +144,88 @@ describe("buildRuleSuggestions", () => {
     expect(buildRuleSuggestions([trx()], [rule()], cats).get("t1")?.reason).toBe('Regra: contém "cemig" · 70%');
     const ex = rule({ text_mode: "exact", text: "CEMIG DISTRIBUICAO" });
     expect(buildRuleSuggestions([trx()], [ex], cats).get("t1")?.reason).toBe('Regra: exato "CEMIG DISTRIBUICAO" · 85%');
+  });
+});
+
+describe("suggestRulesFromHistory", () => {
+  const h = (description: string, amount = -100, o: Partial<HistoryRow> = {}): HistoryRow => ({
+    description,
+    amount,
+    category_id: "s",
+    cost_center: null,
+    is_reconciled: true,
+    is_internal_transfer: false,
+    ...o,
+  });
+  const three = (d: string, amounts: number[], o: Partial<HistoryRow> = {}) => amounts.map((a) => h(d, a, o));
+
+  it("sugere 'contém' com o trecho comum quando as descrições variam", () => {
+    const res = suggestRulesFromHistory(
+      [h("PIX JOAO 12/03"), h("PIX JOAO 15/04"), h("PIX JOAO 20/05")],
+      []
+    );
+    expect(res).toHaveLength(1);
+    expect(res[0]).toMatchObject({ text_mode: "contains", text: "pix joao", occurrences: 3, direction: "expense", category_id: "s" });
+    expect(res[0].key).toBeTruthy();
+  });
+
+  it("sugere 'exact' quando todas as descrições são iguais", () => {
+    const res = suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -100, -100]), []);
+    expect(res[0].text_mode).toBe("exact");
+  });
+
+  it("não sugere com menos de 3 ocorrências", () => {
+    expect(suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -100]), [])).toEqual([]);
+  });
+
+  it("ignora não conciliados e transferências", () => {
+    const rows = [
+      h("ALUGUEL SALA"),
+      h("ALUGUEL SALA"),
+      h("ALUGUEL SALA", -100, { is_reconciled: false }),
+      h("ALUGUEL SALA", -100, { is_internal_transfer: true }),
+    ];
+    expect(suggestRulesFromHistory(rows, [])).toEqual([]);
+  });
+
+  it("valor igual vira exact", () => {
+    const [s] = suggestRulesFromHistory(three("ALUGUEL SALA", [-2500, -2500, -2500]), []);
+    expect(s).toMatchObject({ amount_mode: "exact", amount_min: 2500, amount_max: 2500 });
+  });
+
+  it("valores próximos viram faixa arredondada", () => {
+    const [s] = suggestRulesFromHistory(three("ALUGUEL SALA", [-180, -250, -260]), []);
+    expect(s).toMatchObject({ amount_mode: "range", amount_min: 162, amount_max: 286 });
+  });
+
+  it("valores muito diferentes viram any", () => {
+    const [s] = suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -400, -200]), []);
+    expect(s).toMatchObject({ amount_mode: "any", amount_min: null, amount_max: null });
+  });
+
+  it("não sugere se já existe regra (qualquer status) com mesmo texto e direção", () => {
+    const rows = three("ALUGUEL SALA", [-100, -100, -100]);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "Aluguel  Sala", status: "ignored" })])).toHaveLength(0);
+    expect(suggestRulesFromHistory(rows, [rule({ text: "aluguel sala", direction: "income" })])).toHaveLength(1);
+  });
+
+  it("não sugere quando o trecho comum tem menos de 4 caracteres", () => {
+    const rows = [h("abc xyz"), h("abc qwe"), h("abc rty")];
+    expect(suggestRulesFromHistory(rows, [])).toEqual([]);
+  });
+
+  it("centro de custo é o mais frequente entre os não nulos", () => {
+    const rows = [
+      h("ALUGUEL SALA", -100, { cost_center: "A" }),
+      h("ALUGUEL SALA", -100, { cost_center: "B" }),
+      h("ALUGUEL SALA", -100, { cost_center: "B" }),
+      h("ALUGUEL SALA", -100, { cost_center: null }),
+    ];
+    expect(suggestRulesFromHistory(rows, [])[0].cost_center).toBe("B");
+  });
+
+  it("ordena por ocorrências desc", () => {
+    const rows = [...three("ALUGUEL SALA", [-1, -1, -1]), ...three("ENERGIA CEMIG", [-1, -1, -1, -1].slice(0, 3)), h("ENERGIA CEMIG")];
+    expect(suggestRulesFromHistory(rows, []).map((s) => s.occurrences)).toEqual([4, 3]);
   });
 });
