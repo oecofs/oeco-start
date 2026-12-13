@@ -37,6 +37,7 @@ interface OrderItemRow {
   subtotal: number;
   commission_pct: number;
   professional_amount: number;
+  settlement_status: string;
 }
 
 interface OrderGroup {
@@ -328,7 +329,7 @@ export default function ProComandasPage() {
                               </span>
                             </p>
                           </div>
-                          {g.status === "open" && (
+                          {g.status === "open" && i.settlement_status === "pending" && (
                             <button
                               type="button"
                               disabled={busyItemId === i.item_id}
