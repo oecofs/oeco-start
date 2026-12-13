@@ -33,6 +33,9 @@ export default function ProBlockModal({ isOpen, onClose, onSaved, companyId, blo
   const supabase = useMemo(() => createClient(), []);
   const [title, setTitle] = useState("");
   const [date, setDate] = useState(defaultDate);
+  // Bloqueio de vários dias (criado pelo dono): mantém o dia final como está
+  const [endDate, setEndDate] = useState(defaultDate);
+  const [multiDay, setMultiDay] = useState(false);
   const [startHour, setStartHour] = useState("12:00");
   const [endHour, setEndHour] = useState("13:00");
   const [notes, setNotes] = useState("");
@@ -47,12 +50,16 @@ export default function ProBlockModal({ isOpen, onClose, onSaved, companyId, blo
       const e = saoPauloParts(block.end_time);
       setTitle(block.title);
       setDate(s.date);
+      setEndDate(e.date);
+      setMultiDay(e.date !== s.date);
       setStartHour(s.time);
       setEndHour(e.time);
       setNotes(block.notes || "");
     } else {
       setTitle("");
       setDate(defaultDate);
+      setEndDate(defaultDate);
+      setMultiDay(false);
       setStartHour("12:00");
       setEndHour("13:00");
       setNotes("");
@@ -70,8 +77,9 @@ export default function ProBlockModal({ isOpen, onClose, onSaved, companyId, blo
       setError("Informe o dia e os horários.");
       return;
     }
-    if (endHour <= startHour) {
-      setError("O horário final deve ser depois do inicial.");
+    const finalDate = multiDay ? endDate : date;
+    if (spToIso(finalDate, endHour) <= spToIso(date, startHour)) {
+      setError("O fim deve ser depois do início.");
       return;
     }
     setSaving(true);
@@ -81,7 +89,7 @@ export default function ProBlockModal({ isOpen, onClose, onSaved, companyId, blo
       p_block_id: block?.id ?? null,
       p_title: title.trim(),
       p_start: spToIso(date, startHour),
-      p_end: spToIso(date, endHour),
+      p_end: spToIso(finalDate, endHour),
       p_notes: notes.trim() || null,
     });
     setSaving(false);
@@ -178,6 +186,12 @@ export default function ProBlockModal({ isOpen, onClose, onSaved, companyId, blo
         <label className={LABEL}>Dia</label>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={INPUT} />
       </div>
+      {multiDay && (
+        <div>
+          <label className={LABEL}>Até o dia</label>
+          <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className={INPUT} />
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className={LABEL}>De</label>

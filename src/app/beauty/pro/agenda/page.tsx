@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
@@ -75,19 +75,24 @@ export default function ProAgendaPage() {
     block: null,
   });
 
+  const loadSeq = useRef(0);
+
+  // Não mexe no erro quando dá certo: assim o erro de uma ação (ex.: Reativar)
+  // continua na tela depois de recarregar a lista.
   const loadAgenda = useCallback(async () => {
     if (!companyId) return;
+    const seq = ++loadSeq.current;
     const { from, to } = dayRangeIso(day);
     const { data, error: rpcError } = await supabase.rpc("pro_my_agenda", {
       p_company_id: companyId,
       p_from: from,
       p_to: to,
     });
+    if (seq !== loadSeq.current) return; // resposta de um dia que já não é o da tela
     if (rpcError) {
       setError(translateRpcError(rpcError.message));
       setRows([]);
     } else {
-      setError(null);
       setRows((data || []) as AgendaRow[]);
     }
     setLoading(false);
@@ -95,6 +100,7 @@ export default function ProAgendaPage() {
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     loadAgenda();
   }, [loadAgenda]);
 

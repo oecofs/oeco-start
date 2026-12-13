@@ -85,6 +85,11 @@ export default function ProAppointmentModal({
 
   const locked = !!appointment?.order_id;
 
+  // Os serviços podem chegar com o modal já aberto: guardo numa ref para não
+  // zerar o formulário que a pessoa está preenchendo.
+  const servicesRef = useRef(services);
+  servicesRef.current = services;
+
   useEffect(() => {
     if (!isOpen) return;
     if (appointment) {
@@ -98,7 +103,7 @@ export default function ProAppointmentModal({
       setName(appointment.customer_name);
       setPhone(appointment.customer_phone || "");
     } else {
-      setServiceId(services[0]?.id ?? "");
+      setServiceId(servicesRef.current[0]?.id ?? "");
       setDate(defaultDate);
       setTime("09:00");
       setNotes("");
@@ -110,7 +115,12 @@ export default function ProAppointmentModal({
     setTerm("");
     setResults([]);
     setError(null);
-  }, [isOpen, appointment, defaultDate, services]);
+  }, [isOpen, appointment, defaultDate]);
+
+  // Agendamento novo: escolhe o primeiro serviço quando a lista chega
+  useEffect(() => {
+    if (isOpen && !appointment && !serviceId && services[0]) setServiceId(services[0].id);
+  }, [isOpen, appointment, serviceId, services]);
 
   // Busca de cliente: só quem ele já atendeu (a função do banco decide)
   useEffect(() => {
@@ -242,7 +252,10 @@ export default function ProAppointmentModal({
           disabled={locked}
           className={INPUT}
         >
-          {services.length === 0 && <option value="">Nenhum serviço disponível</option>}
+          {services.length === 0 && !appointment && <option value="">Nenhum serviço disponível</option>}
+          {appointment && !services.some((s) => s.id === appointment.service_id) && (
+            <option value={appointment.service_id}>{appointment.title}</option>
+          )}
           {services.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name} — {s.duration_minutes} min — {formatBRL(Number(s.price))}
