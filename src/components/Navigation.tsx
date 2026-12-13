@@ -7,6 +7,7 @@ import { getWhiteLabelConfig } from "@/lib/whitelabel";
 import CompanySwitcher from "@/components/CompanySwitcher";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
+import { PRO_NAV_ITEMS } from "@/lib/beauty/proRoutes";
 
 const SIDEBAR_STORAGE_KEY = "oeco.sidebar.collapsed";
 
@@ -85,7 +86,10 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
     setIsMobileMenuOpen(false);
   }, [pathname]);
 
-  const navItems = [
+  // O papel vale por empresa: ao trocar para outra empresa dele, o menu completo volta
+  const isProfessional = selectedCompany?.role === "professional" && !impersonatedUser;
+
+  const fullNavItems = [
     { href: "/dashboard", label: "Dashboard", icon: "📊" },
     ...(isModuleAccessible("transactions")
       ? [{ href: "/transactions", label: "Transações", icon: "📋" }]
@@ -128,6 +132,9 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
       : []),
     { href: "/settings", label: "Configurações", icon: "⚙️" },
   ];
+
+  // Profissional parceiro vê só a própria área
+  const navItems = isProfessional ? PRO_NAV_ITEMS : fullNavItems;
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -386,6 +393,21 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
 
       {/* BOTTOM NAVIGATION NO MOBILE: Dashboard • Módulos (abre a gaveta) • Configurações */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center h-16 z-30 print:hidden shadow-lg">
+        {isProfessional ? (
+          PRO_NAV_ITEMS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all ${
+                isActiveRoute(item.href) ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
+              }`}
+            >
+              <span className="text-xl">{item.icon}</span>
+              <span className="text-[10px]">{item.label}</span>
+            </Link>
+          ))
+        ) : (
+          <>
         {/* 1. Dashboard */}
         <Link
           href="/dashboard"
@@ -422,6 +444,8 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
           <span className="text-xl">⚙️</span>
           <span className="text-[10px]">Configurações</span>
         </Link>
+          </>
+        )}
       </nav>
     </div>
   );

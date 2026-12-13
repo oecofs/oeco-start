@@ -1,9 +1,11 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
 import { SystemModuleKey, SYSTEM_MODULES } from "@/lib/modules";
+import { PRO_HOME, isProAllowedPath } from "@/lib/beauty/proRoutes";
 
 export type Company = {
   id: string;
@@ -12,7 +14,7 @@ export type Company = {
   pix_key?: string | null;
   logo_url?: string | null;
   is_active: boolean;
-  role?: "master" | "admin" | "operator" | "viewer";
+  role?: "master" | "admin" | "operator" | "viewer" | "professional";
   segment?: "general" | "legal" | "obras_only" | "obras_financial";
 };
 
@@ -27,7 +29,7 @@ type CompanyContextType = {
   selectedCompany: Company | null;
   isMaster: boolean;
   realIsMaster: boolean;
-  userRole: "master" | "admin" | "operator" | "viewer" | null;
+  userRole: "master" | "admin" | "operator" | "viewer" | "professional" | null;
   impersonatedUser: ImpersonatedUser | null;
   loading: boolean;
   accessibleModules: SystemModuleKey[];
@@ -89,10 +91,12 @@ const DEFAULT_CATEGORIES_TEMPLATE = [
 
 export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const supabase = createClient();
+  const router = useRouter();
+  const pathname = usePathname();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
   const [realIsMaster, setRealIsMaster] = useState(false);
-  const [baseUserRole, setBaseUserRole] = useState<"master" | "admin" | "operator" | "viewer" | null>(null);
+  const [baseUserRole, setBaseUserRole] = useState<"master" | "admin" | "operator" | "viewer" | "professional" | null>(null);
   const [impersonatedUser, setImpersonatedUser] = useState<ImpersonatedUser | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -177,6 +181,17 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         }
 
         setCompanyEnabledModules(enabledMap);
+
+        // 2a. Profissional parceiro: só o módulo do salão, e sem editar nada fora da área dele
+        if (targetRole === "professional") {
+          setAccessibleModules(enabledMap.beauty ? ["beauty"] : []);
+          const proEditMap = {} as Record<SystemModuleKey, boolean>;
+          SYSTEM_MODULES.forEach((m) => {
+            proEditMap[m.key] = m.key === "beauty" && enabledMap.beauty;
+          });
+          setUserEditPermissions(proEditMap);
+          return;
+        }
 
         // 2. Se for Master ou Admin, tem acesso a todos os módulos habilitados da empresa
         if (isMasterUser || targetRole === "admin") {
@@ -302,7 +317,13 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
       // Carrega os módulos da empresa ativa
       if (activeComp) {
-        await fetchModulesData((activeComp as Company).id, hasMasterRole, (activeComp as Company).segment);
+        await fetchModulesData(
+          (activeComp as Company).id,
+          hasMasterRole,
+          (activeComp as Company).segment,
+          undefined,
+          (activeComp as Company).role === "professional" ? "professional" : undefined
+        );
       }
     } catch (err) {
       console.error("Erro ao carregar empresas:", err);
@@ -334,6 +355,14 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     };
   }, [fetchCompaniesData, supabase]);
 
+  // Profissional parceiro só pode ficar na própria área (/beauty/pro) e nas rotas públicas
+  useEffect(() => {
+    if (loading || impersonatedUser) return;
+    if (selectedCompany?.role === "professional" && !isProAllowedPath(pathname)) {
+      router.replace(PRO_HOME);
+    }
+  }, [loading, impersonatedUser, selectedCompany, pathname, router]);
+
   const impersonateUser = useCallback(
     (target: ImpersonatedUser) => {
       if (!realIsMaster) {
@@ -351,7 +380,13 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const stopImpersonating = useCallback(() => {
     setImpersonatedUser(null);
     if (selectedCompany) {
-      fetchModulesData(selectedCompany.id, realIsMaster, selectedCompany.segment);
+      fetchModulesData(
+        selectedCompany.id,
+        realIsMaster,
+        selectedCompany.segment,
+        undefined,
+        selectedCompany.role === "professional" ? "professional" : undefined
+      );
     }
   }, [selectedCompany, realIsMaster, fetchModulesData]);
 
@@ -367,7 +402,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         isMaster,
         target.segment,
         impersonatedUser?.userId,
-        impersonatedUser?.role
+        impersonatedUser?.role ?? (target.role === "professional" ? "professional" : undefined)
       );
     }
   };
@@ -379,7 +414,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         isMaster,
         selectedCompany.segment,
         impersonatedUser?.userId,
-        impersonatedUser?.role
+        impersonatedUser?.role ?? (selectedCompany.role === "professional" ? "professional" : undefined)
       );
     }
   };
