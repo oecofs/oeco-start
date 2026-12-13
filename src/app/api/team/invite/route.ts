@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buildConfirmLink, canGrantRole } from "@/lib/auth-links";
-import { validateProfessionalInvite } from "@/lib/beauty/proInvite";
+import { validateProfessionalInvite, validateMembershipChange } from "@/lib/beauty/proInvite";
 
 export async function POST(request: Request) {
   try {
@@ -107,20 +107,48 @@ export async function POST(request: Request) {
       }
     }
 
+    // Quem já é da equipe desta empresa não troca de/para "professional" pelo convite.
+    // Só olha membros DESTA empresa (nada sobre contas de fora é revelado).
+    const { data: teamMembers, error: teamErr } = await supabase.rpc("get_company_members", {
+      p_company_id: companyId,
+    });
+    if (teamErr) {
+      console.error("Erro ao consultar equipe:", teamErr.message);
+      return NextResponse.json(
+        { error: "Não foi possível conferir a equipe da empresa. Tente novamente." },
+        { status: 400 }
+      );
+    }
+    const existingMember = ((teamMembers as { email: string | null; role: string }[]) || []).find(
+      (m) => (m.email || "").toLowerCase() === emailClean
+    );
+    const membershipError = validateMembershipChange(existingMember?.role ?? null, role);
+    if (membershipError) {
+      return NextResponse.json({ error: membershipError }, { status: 400 });
+    }
+
     // Grava o vínculo do login com o cadastro do profissional (só depois de ter o userId)
     async function linkProfessional(userId: string | null | undefined) {
       if (!isProfessionalInvite || !userId) return null;
-      const { error: proErr } = await adminClient
+      const { data: updated, error: proErr } = await adminClient
         .from("beauty_professionals")
         .update({ user_id: userId, can_view_client_phone: canViewClientPhone === true })
         .eq("id", professionalId)
         .eq("company_id", companyId)
-        .is("user_id", null);
-      if (proErr) {
-        console.error("Erro ao ligar profissional ao login:", proErr.message);
+        .is("user_id", null)
+        .select("id");
+      if (proErr || !updated || updated.length === 0) {
+        console.error("Erro ao ligar profissional ao login:", proErr?.message || "nenhuma linha alterada");
+        const alreadyLinked = proErr?.code === "23505";
         return NextResponse.json(
-          { error: "O convite foi enviado, mas não foi possível ligar o login ao cadastro do profissional. Tente novamente." },
-          { status: 500 }
+          {
+            error: alreadyLinked
+              ? "Este login já está ligado a outro cadastro de profissional desta empresa."
+              : !proErr
+              ? "Este cadastro de profissional já foi ligado a outro acesso. Atualize a tela e confira."
+              : "O convite foi enviado, mas não foi possível ligar o login ao cadastro do profissional. Tente novamente.",
+          },
+          { status: alreadyLinked || !proErr ? 409 : 500 }
         );
       }
       return null;

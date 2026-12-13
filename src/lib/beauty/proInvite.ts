@@ -13,3 +13,16 @@ export function validateProfessionalInvite(input: {
   if (!pro.is_active) return "Este profissional está inativo.";
   return null;
 }
+
+// Quem já é da equipe não troca de/para "professional" pelo convite:
+// para mudar, remove da equipe e convida de novo (senão fica ficha ligada com papel errado).
+export function validateMembershipChange(
+  existingRole: string | null,
+  requestedRole: string
+): string | null {
+  if (!existingRole) return null;
+  if (existingRole === "professional" || requestedRole === "professional") {
+    return "Esta pessoa já faz parte da equipe. Para mudar o acesso dela, remova-a da equipe e convide de novo.";
+  }
+  return null;
+}

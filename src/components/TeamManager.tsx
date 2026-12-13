@@ -341,11 +341,26 @@ export default function TeamManager() {
           .eq("user_id", member.user_id);
       }
 
+      // Profissional parceiro: solta o cadastro para poder ser convidado de novo
+      if (member.role === "professional") {
+        await supabase
+          .from("beauty_professionals")
+          .update({ user_id: null, can_view_client_phone: false })
+          .eq("company_id", selectedCompany.id)
+          .eq("user_id", member.user_id);
+      }
+
       setFeedback({ type: "success", message: `Acesso de ${member.email} revogado.` });
       fetchMembers();
     } catch (err: any) {
       setFeedback({ type: "error", message: err.message || "Erro ao remover membro." });
     }
+  }
+
+  function closeInviteModal() {
+    setShowInviteModal(false);
+    setInvitePro("");
+    setInviteProPhone(false);
   }
 
   // Adicionar / Convidar membro via API segura com pré-seleção de módulos
@@ -660,7 +675,7 @@ export default function TeamManager() {
       {showInviteModal && (
         <div
           className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => setShowInviteModal(false)}
+          onClick={() => closeInviteModal()}
         >
           <div
             className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 flex flex-col max-h-[92dvh] sm:max-h-[88vh] overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
@@ -675,7 +690,7 @@ export default function TeamManager() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowInviteModal(false)}
+                onClick={() => closeInviteModal()}
                 className="text-gray-400 hover:text-gray-600 text-sm font-bold p-1.5 -mr-1 rounded-lg cursor-pointer"
               >
                 ✕
@@ -808,7 +823,7 @@ export default function TeamManager() {
               <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2 p-3.5 sm:p-4 border-t border-gray-100 bg-gray-50/90 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowInviteModal(false)}
+                  onClick={() => closeInviteModal()}
                   className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 transition-colors border border-gray-200 sm:border-transparent rounded-xl text-center cursor-pointer"
                 >
                   Cancelar

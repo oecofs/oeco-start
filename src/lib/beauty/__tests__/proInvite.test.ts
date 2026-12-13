@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateProfessionalInvite } from "../proInvite";
+import { validateProfessionalInvite, validateMembershipChange } from "../proInvite";
 
 const base = {
   beautyEnabled: true,
@@ -49,5 +49,25 @@ describe("validateProfessionalInvite", () => {
 
   it("aceita cadastro válido", () => {
     expect(validateProfessionalInvite(base)).toBeNull();
+  });
+});
+
+describe("validateMembershipChange", () => {
+  it("libera quem não é da equipe", () => {
+    expect(validateMembershipChange(null, "professional")).toBeNull();
+    expect(validateMembershipChange(null, "operator")).toBeNull();
+  });
+
+  it("recusa virar profissional quem já é da equipe", () => {
+    expect(validateMembershipChange("operator", "professional")).toMatch(/já faz parte da equipe/);
+  });
+
+  it("recusa mudar o papel de quem já é profissional", () => {
+    expect(validateMembershipChange("professional", "admin")).toMatch(/já faz parte da equipe/);
+    expect(validateMembershipChange("professional", "professional")).toMatch(/já faz parte da equipe/);
+  });
+
+  it("não mexe nas outras trocas de papel", () => {
+    expect(validateMembershipChange("viewer", "operator")).toBeNull();
   });
 });
