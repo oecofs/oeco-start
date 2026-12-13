@@ -6,7 +6,7 @@
 -- Resultado esperado: uma linha "TODOS OS TESTES PASSARAM".
 -- Se algo der errado, aparece um erro "FALHOU: ...".
 --
--- Pré-requisitos: migrations 056, 057 e 058 aplicadas.
+-- Pré-requisitos: migrations 056, 057 e 060 aplicadas.
 --
 -- Personagens:
 --   Salão A  (empresa A)   | MEI B (empresa B)
@@ -288,13 +288,13 @@ END $$;
 RESET ROLE;
 
 -- =========================================================================
--- TASK 3: funções de leitura do profissional (migration 058)
+-- TASK 3: funções de leitura do profissional (migration 060)
 -- =========================================================================
 -- Mais personagens:
 --   cliente X  = só atendido por prof2
 --   cliente Y  = atendido por prof1 (agendamento e comanda fechada)
 -- -------------------------------------------------------------------------
--- FIXTURES 058 (como postgres)
+-- FIXTURES 060 (como postgres)
 -- -------------------------------------------------------------------------
 SELECT set_config('request.jwt.claims',
   json_build_object('sub', '10000000-0000-4000-8000-000000000001', 'role', 'authenticated')::text, true);

@@ -1,5 +1,5 @@
 -- =========================================================================
--- Oeco Start — Migration 058: funções do "Profissional parceiro" (beauty)
+-- Oeco Start — Migration 060: funções do "Profissional parceiro" (beauty)
 -- =========================================================================
 -- Depois da 057, o profissional não lê nada da empresa pelas políticas
 -- normais. Estas funções são a ÚNICA porta: cada uma descobre quem é o
