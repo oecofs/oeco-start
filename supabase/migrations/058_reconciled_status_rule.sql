@@ -1,5 +1,5 @@
 -- =========================================================================
--- Oeco Start — Migration 056: Status "conciliada" calculado no banco
+-- Oeco Start — Migration 058: Status "conciliada" calculado no banco
 -- =========================================================================
 -- Rodar inteira no Supabase Dashboard → SQL Editor. É idempotente.
 --
@@ -156,7 +156,7 @@ UPDATE transactions t
 -- BEGIN;
 --
 -- INSERT INTO transactions (id, user_id, company_id, category_id, month_ref, date, description, amount)
--- VALUES ('00000000-0000-0000-0000-0000000000a1', 'USUARIO_ID', 'EMPRESA_ID', 'PAI_ID', 'MES_ABERTO', '2099-01-10', 'teste 056', -10);
+-- VALUES ('00000000-0000-0000-0000-0000000000a1', 'USUARIO_ID', 'EMPRESA_ID', 'PAI_ID', 'MES_ABERTO', '2099-01-10', 'teste 058', -10);
 -- SELECT is_reconciled AS "1) categoria pai (esperado false)"
 --   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a1';
 --
@@ -171,7 +171,7 @@ UPDATE transactions t
 --   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a1';
 --
 -- INSERT INTO transactions (id, user_id, company_id, category_id, month_ref, date, description, amount, is_reconciled)
--- VALUES ('00000000-0000-0000-0000-0000000000a2', 'USUARIO_ID', 'EMPRESA_ID', NULL, 'MES_ABERTO', '2099-01-10', 'teste 056 sem categoria', -10, true);
+-- VALUES ('00000000-0000-0000-0000-0000000000a2', 'USUARIO_ID', 'EMPRESA_ID', NULL, 'MES_ABERTO', '2099-01-10', 'teste 058 sem categoria', -10, true);
 -- SELECT is_reconciled AS "4) sem categoria, tentou true (esperado false)"
 --   FROM transactions WHERE id = '00000000-0000-0000-0000-0000000000a2';
 --
