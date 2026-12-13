@@ -163,8 +163,13 @@ DECLARE
   v_service RECORD;
   v_end_time TIMESTAMPTZ;
   v_customer RECORD;
+  v_current RECORD;
   v_id UUID;
 BEGIN
+  IF p_start_time IS NULL THEN
+    RAISE EXCEPTION 'HORARIO_OBRIGATORIO';
+  END IF;
+
   SELECT s.duration_minutes, s.buffer_minutes
     INTO v_service
   FROM beauty_services s
@@ -176,13 +181,20 @@ BEGIN
     RAISE EXCEPTION 'SERVICO_NAO_ENCONTRADO';
   END IF;
 
-  IF p_appointment_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM beauty_appointments a
+  IF p_appointment_id IS NOT NULL THEN
+    SELECT a.service_id, a.order_id INTO v_current
+    FROM beauty_appointments a
     WHERE a.id = p_appointment_id
       AND a.company_id = p_company_id
-      AND a.professional_id = v_prof
-  ) THEN
-    RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
+      AND a.professional_id = v_prof;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
+    END IF;
+    -- Com comanda aberta, o serviço não muda (senão agenda e comanda ficam diferentes)
+    IF v_current.order_id IS NOT NULL AND v_current.service_id IS DISTINCT FROM p_service_id THEN
+      RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
+    END IF;
   END IF;
 
   v_end_time := p_start_time + ((v_service.duration_minutes + coalesce(v_service.buffer_minutes, 0)) * interval '1 minute');
@@ -247,6 +259,8 @@ GRANT EXECUTE ON FUNCTION pro_save_appointment(UUID, UUID, UUID, TIMESTAMPTZ, UU
 
 -- -------------------------------------------------------------------------
 -- 4. Mudar o status de um agendamento dele
+--    Reativar um cancelado volta a ocupar o horário: mesma trava e mesmas
+--    checagens do agendamento (ignorando ele mesmo).
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION pro_set_appointment_status(p_company_id UUID, p_appointment_id UUID, p_status TEXT)
 RETURNS VOID
@@ -256,21 +270,52 @@ SET search_path = public
 AS $$
 DECLARE
   v_prof UUID := pro_current_professional_id(p_company_id);
+  v_appt RECORD;
 BEGIN
   IF p_status IS NULL OR p_status NOT IN ('confirmed', 'in_progress', 'completed', 'canceled', 'no_show') THEN
     RAISE EXCEPTION 'STATUS_INVALIDO';
   END IF;
 
-  UPDATE beauty_appointments
-  SET status = p_status,
-      updated_at = now()
-  WHERE id = p_appointment_id
-    AND company_id = p_company_id
-    AND professional_id = v_prof;
+  -- Trava antes de ler a linha (mesma ordem da pro_save_appointment)
+  IF p_status <> 'canceled' THEN
+    PERFORM pg_advisory_xact_lock(hashtext(v_prof::text));
+  END IF;
+
+  SELECT a.status, a.start_time, a.end_time INTO v_appt
+  FROM beauty_appointments a
+  WHERE a.id = p_appointment_id
+    AND a.company_id = p_company_id
+    AND a.professional_id = v_prof
+  FOR UPDATE;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
   END IF;
+
+  IF v_appt.status = 'canceled' AND p_status <> 'canceled' THEN
+    IF EXISTS (
+      SELECT 1 FROM beauty_appointments a
+      WHERE a.professional_id = v_prof
+        AND a.status != 'canceled'
+        AND a.id <> p_appointment_id
+        AND (a.start_time, a.end_time) OVERLAPS (v_appt.start_time, v_appt.end_time)
+    ) THEN
+      RAISE EXCEPTION 'HORARIO_INDISPONIVEL';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM beauty_schedule_blocks b
+      WHERE b.professional_id = v_prof
+        AND (b.start_time, b.end_time) OVERLAPS (v_appt.start_time, v_appt.end_time)
+    ) THEN
+      RAISE EXCEPTION 'HORARIO_BLOQUEADO';
+    END IF;
+  END IF;
+
+  UPDATE beauty_appointments
+  SET status = p_status,
+      updated_at = now()
+  WHERE id = p_appointment_id;
 END;
 $$;
 
@@ -437,8 +482,9 @@ GRANT EXECUTE ON FUNCTION pro_add_service_item(UUID, UUID, UUID) TO authenticate
 
 -- -------------------------------------------------------------------------
 -- 7. Abrir comanda
---    Com agendamento (dele e ainda sem comanda): usa o cliente do
---    agendamento, lança o serviço dele e liga o agendamento à comanda.
+--    Com agendamento (dele, nem cancelado nem falta, ainda sem comanda):
+--    usa o cliente do agendamento, lança o serviço dele, liga o agendamento
+--    à comanda e, se estava confirmado, passa para "em atendimento".
 --    Sem agendamento: cliente pela mesma regra do agendamento.
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION pro_open_order(
@@ -460,7 +506,7 @@ DECLARE
   v_order_id UUID;
 BEGIN
   IF p_appointment_id IS NOT NULL THEN
-    SELECT a.customer_id, a.customer_name, a.customer_phone, a.service_id, a.order_id
+    SELECT a.customer_id, a.customer_name, a.customer_phone, a.service_id, a.order_id, a.status
       INTO v_appt
     FROM beauty_appointments a
     WHERE a.id = p_appointment_id
@@ -470,6 +516,9 @@ BEGIN
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'AGENDAMENTO_NAO_ENCONTRADO';
+    END IF;
+    IF v_appt.status IN ('canceled', 'no_show') THEN
+      RAISE EXCEPTION 'AGENDAMENTO_INVALIDO';
     END IF;
     IF v_appt.order_id IS NOT NULL THEN
       RAISE EXCEPTION 'AGENDAMENTO_JA_TEM_COMANDA';
@@ -483,6 +532,7 @@ BEGIN
 
     UPDATE beauty_appointments
     SET order_id = v_order_id,
+        status = CASE WHEN status = 'confirmed' THEN 'in_progress' ELSE status END,
         updated_at = now()
     WHERE id = p_appointment_id;
   ELSE
@@ -502,7 +552,7 @@ REVOKE ALL ON FUNCTION pro_open_order(UUID, UUID, TEXT, TEXT, UUID) FROM PUBLIC,
 GRANT EXECUTE ON FUNCTION pro_open_order(UUID, UUID, TEXT, TEXT, UUID) TO authenticated;
 
 -- -------------------------------------------------------------------------
--- 8. Remover item dele (comanda aberta, item ainda não acertado)
+-- 8. Remover serviço dele (comanda aberta, item ainda não acertado)
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION pro_remove_item(p_company_id UUID, p_item_id UUID)
 RETURNS VOID
@@ -520,7 +570,8 @@ BEGIN
   FROM beauty_order_items oi
   WHERE oi.id = p_item_id
     AND oi.company_id = p_company_id
-    AND oi.professional_id = v_prof;
+    AND oi.professional_id = v_prof
+    AND oi.item_type = 'service';
 
   IF v_order_id IS NULL THEN
     RAISE EXCEPTION 'ITEM_NAO_ENCONTRADO';
@@ -537,7 +588,8 @@ BEGIN
 
   SELECT oi.settlement_status INTO v_settlement_status
   FROM beauty_order_items oi
-  WHERE oi.id = p_item_id;
+  WHERE oi.id = p_item_id
+  FOR UPDATE;
 
   IF v_settlement_status IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION 'ITEM_JA_ACERTADO';

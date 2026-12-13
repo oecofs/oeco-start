@@ -677,7 +677,11 @@ INSERT INTO beauty_order_items (id, company_id, order_id, item_type, service_id,
   -- de prof1, já acertado, na comanda aberta por ele
   ('70000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000003',
    'service', 'd0000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 'TESTE Corte acertado',
-   100.00, 100.00, 50.00, 50.00, 50.00, 'settled', '80000000-0000-4000-8000-000000000001');
+   100.00, 100.00, 50.00, 50.00, 50.00, 'settled', '80000000-0000-4000-8000-000000000001'),
+  -- PRODUTO marcado com prof1, pendente, na comanda aberta por ele (não é serviço: não pode remover)
+  ('70000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-00000000000a', 'f0000000-0000-4000-8000-000000000003',
+   'product', NULL, 'c0000000-0000-4000-8000-000000000001', 'TESTE Produto',
+   30.00, 30.00, 0.00, 30.00, 0.00, 'pending', NULL);
 
 -- -------------------------------------------------------------------------
 -- TESTE 14: prof1 mexe na própria agenda e nos próprios bloqueios
@@ -694,6 +698,7 @@ DECLARE
   v_appt1 UUID;
   v_id UUID;
   v_cliente UUID;
+  v_rea UUID;
   v_err TEXT;
 BEGIN
   -- Horário livre: cria (fim = início + 45 + 15)
@@ -824,6 +829,43 @@ BEGIN
   -- Cliente "novo" com o telefone de Y (outra formatação, outro nome): liga a Y
   v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-29 10:00-03', NULL, 'TESTE Outro Nome', '(11) 93333-0000', NULL);
   PERFORM set_config('teste.appt2', v_id::text, true);
+
+  -- Sem horário: HORARIO_OBRIGATORIO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, NULL, v_corte, NULL, NULL, 'TESTE Sem Hora', '11977773333', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%HORARIO_OBRIGATORIO%' THEN
+    RAISE EXCEPTION 'FALHOU: agendamento sem horário não deu HORARIO_OBRIGATORIO (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Reativar cancelado: A cancelado, B no mesmo horário (só cruza um cancelado: pode),
+  -- reconfirmar A dá HORARIO_INDISPONIVEL; com B cancelado, A volta.
+  v_rea := pro_save_appointment(v_a, NULL, v_corte, '2026-12-30 10:00-03', NULL, 'TESTE Reativa', '11977772222', NULL);
+  PERFORM pro_set_appointment_status(v_a, v_rea, 'canceled');
+  v_id := pro_save_appointment(v_a, NULL, v_corte, '2026-12-30 10:00-03', NULL, 'TESTE Reativa', '11977772222', NULL);
+  PERFORM set_config('teste.appt_b', v_id::text, true);
+
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_set_appointment_status(v_a, v_rea, 'confirmed');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%HORARIO_INDISPONIVEL%' THEN
+    RAISE EXCEPTION 'FALHOU: reativar agendamento cancelado em cima de outro não deu HORARIO_INDISPONIVEL (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-30 00:00-03', '2026-12-31 00:00-03')
+                 WHERE id = v_rea AND status = 'canceled') THEN
+    RAISE EXCEPTION 'FALHOU: reativação recusada mudou o status do agendamento';
+  END IF;
+
+  PERFORM pro_set_appointment_status(v_a, v_id, 'canceled');
+  PERFORM pro_set_appointment_status(v_a, v_rea, 'confirmed');
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-30 00:00-03', '2026-12-31 00:00-03')
+                 WHERE id = v_rea AND status = 'confirmed') THEN
+    RAISE EXCEPTION 'FALHOU: reativar agendamento cancelado em horário livre não funcionou';
+  END IF;
 END $$;
 
 -- -------------------------------------------------------------------------
@@ -922,6 +964,38 @@ BEGIN
   END;
   IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_NAO_ENCONTRADO%' THEN
     RAISE EXCEPTION 'FALHOU: prof1 abriu comanda de agendamento de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Agendamento cancelado: AGENDAMENTO_INVALIDO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_open_order(v_a, NULL, NULL, NULL, current_setting('teste.appt_b')::uuid);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_INVALIDO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 abriu comanda de agendamento cancelado (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Agendamento confirmado (appt2, de Y): nome/telefone digitados são ignorados;
+  -- o agendamento passa a "em atendimento" (conferido no TESTE 17)
+  v_id := pro_open_order(v_a, NULL, 'TESTE Nome Digitado', '11900001111', current_setting('teste.appt2')::uuid);
+  PERFORM set_config('teste.order2', v_id::text, true);
+
+  -- Agendamento com comanda: trocar o serviço é recusado; manter o serviço pode
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_save_appointment(v_a, current_setting('teste.appt1')::uuid, v_corte, '2026-12-28 09:45-03',
+                                 NULL, 'TESTE Nova Ana', '11977770000', NULL);
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%AGENDAMENTO_JA_TEM_COMANDA%' THEN
+    RAISE EXCEPTION 'FALHOU: trocou o serviço de agendamento que já tem comanda (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+  PERFORM pro_save_appointment(v_a, current_setting('teste.appt1')::uuid, 'd0000000-0000-4000-8000-000000000003',
+                               '2026-12-28 09:45-03', NULL, 'TESTE Nova Ana', '11977770000', 'TESTE obs 3');
+  IF NOT EXISTS (SELECT 1 FROM pro_my_agenda(v_a, '2026-12-28 00:00-03', '2026-12-29 00:00-03')
+                 WHERE id = current_setting('teste.appt1')::uuid AND notes = 'TESTE obs 3') THEN
+    RAISE EXCEPTION 'FALHOU: edição sem trocar serviço de agendamento com comanda não foi gravada';
   END IF;
 
   -- Serviço sem % próprio, prof1 com 60% => 60
@@ -1040,6 +1114,30 @@ BEGIN
     RAISE EXCEPTION 'FALHOU: total da comanda de hoje da recepção depois de lançar deveria ser 310';
   END IF;
 
+  -- Comanda do appt2: cliente do agendamento (Y), não o nome/telefone digitados;
+  -- agendamento confirmado passou a "em atendimento" e ficou ligado
+  IF NOT EXISTS (
+    SELECT 1 FROM beauty_orders o
+    JOIN beauty_appointments a ON a.order_id = o.id
+    WHERE o.id = current_setting('teste.order2')::uuid
+      AND a.id = current_setting('teste.appt2')::uuid
+      AND a.status = 'in_progress'
+      AND o.customer_id = 'e0000000-0000-4000-8000-000000000003'
+      AND o.customer_name = 'TESTE Outro Nome'
+      AND o.customer_phone = '(11) 93333-0000'
+  ) THEN
+    RAISE EXCEPTION 'FALHOU: comanda do agendamento usou o nome/telefone digitados ou o agendamento não passou a em atendimento';
+  END IF;
+  IF EXISTS (SELECT 1 FROM customers
+             WHERE company_id = 'a0000000-0000-4000-8000-00000000000a'
+               AND (regexp_replace(coalesce(phone, ''), '\D', '', 'g') = '11900001111' OR name = 'TESTE Nome Digitado')) THEN
+    RAISE EXCEPTION 'FALHOU: abrir comanda do agendamento cadastrou o cliente digitado';
+  END IF;
+  -- O agendamento cancelado continua sem comanda
+  IF (SELECT order_id FROM beauty_appointments WHERE id = current_setting('teste.appt_b')::uuid) IS NOT NULL THEN
+    RAISE EXCEPTION 'FALHOU: agendamento cancelado ficou ligado a uma comanda';
+  END IF;
+
   -- Lançamentos recusados não deixaram item
   IF EXISTS (SELECT 1 FROM beauty_order_items
              WHERE professional_id = 'c0000000-0000-4000-8000-000000000001'
@@ -1068,6 +1166,16 @@ BEGIN
   END;
   IF coalesce(v_err, '') NOT LIKE '%ITEM_NAO_ENCONTRADO%' THEN
     RAISE EXCEPTION 'FALHOU: prof1 removeu item de prof2 (veio: %)', coalesce(v_err, 'sem erro');
+  END IF;
+
+  -- Produto (não é serviço), mesmo marcado com ele: ITEM_NAO_ENCONTRADO
+  v_err := NULL;
+  BEGIN
+    PERFORM pro_remove_item(v_a, '70000000-0000-4000-8000-000000000005');
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM;
+  END;
+  IF coalesce(v_err, '') NOT LIKE '%ITEM_NAO_ENCONTRADO%' THEN
+    RAISE EXCEPTION 'FALHOU: prof1 removeu item de produto (veio: %)', coalesce(v_err, 'sem erro');
   END IF;
 
   -- Item dele já acertado (comanda aberta): recusado
@@ -1108,7 +1216,7 @@ DO $$
 BEGIN
   IF (SELECT count(*) FROM beauty_order_items
       WHERE id IN ('70000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000003',
-                   '70000000-0000-4000-8000-000000000004')) <> 3 THEN
+                   '70000000-0000-4000-8000-000000000004', '70000000-0000-4000-8000-000000000005')) <> 4 THEN
     RAISE EXCEPTION 'FALHOU: remoção recusada apagou item';
   END IF;
   -- Depois de remover: comanda do agendamento volta a 80; f...01 a 200 + 20 - 10 = 210
