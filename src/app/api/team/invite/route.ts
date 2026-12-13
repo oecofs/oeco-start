@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { buildConfirmLink, canGrantRole } from "@/lib/auth-links";
 
 export async function POST(request: Request) {
   try {
@@ -55,6 +56,14 @@ export async function POST(request: Request) {
       );
     }
 
+    // Só papéis conhecidos; "master" só pode ser dado por quem já é master
+    if (!canGrantRole(String(role), isUserMaster)) {
+      return NextResponse.json(
+        { error: "Papel inválido ou sem permissão para concedê-lo." },
+        { status: 403 }
+      );
+    }
+
     // 3. Obtém cliente Admin com Service Role
     let adminClient;
     try {
@@ -69,8 +78,9 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Primeiro, tenta vincular se o usuário já estiver cadastrado no sistema
-    const { data: linkData, error: linkErr } = await adminClient.rpc(
+    // 4. Primeiro, tenta vincular se o usuário já estiver cadastrado no sistema.
+    // Usa o cliente de quem convida: a função confere as permissões via auth.uid().
+    const { data: linkData, error: linkErr } = await supabase.rpc(
       "add_company_member_by_email",
       {
         p_company_id: companyId,
@@ -88,22 +98,42 @@ export async function POST(request: Request) {
         .eq("id", linkData.member_id)
         .single();
 
-      return NextResponse.json({
-        success: true,
-        isNewUser: false,
-        userId: linkedUser?.user_id,
-        message: `Usuário "${emailClean}" já possuía cadastro e foi vinculado à empresa com sucesso!`,
-      });
+      // Se a pessoa nunca entrou no sistema (convite pendente), segue para reenviar o link
+      const { data: existing } = linkedUser?.user_id
+        ? await adminClient.auth.admin.getUserById(linkedUser.user_id)
+        : { data: null };
+
+      if (existing?.user?.last_sign_in_at) {
+        return NextResponse.json({
+          success: true,
+          isNewUser: false,
+          userId: linkedUser?.user_id,
+          message: `Usuário "${emailClean}" já possuía cadastro e foi vinculado à empresa com sucesso!`,
+        });
+      }
     }
 
     // 5. Se o usuário ainda não existe, tenta o convite
-    const requestOrigin = request.headers.get("origin") || request.headers.get("host");
-    const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL ||
-      (requestOrigin?.startsWith("http") ? requestOrigin : `https://${requestOrigin}`) ||
-      "https://app.oecofs.com";
+    const originHeader = request.headers.get("origin");
+    const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
+    const forwardedHost = request.headers.get("x-forwarded-host") || request.headers.get("host");
 
-    const redirectTo = `${appUrl.replace(/\/$/, "")}/auth/reset-password`;
+    let appUrl = process.env.NEXT_PUBLIC_APP_URL;
+    if (!appUrl) {
+      if (originHeader) {
+        appUrl = originHeader;
+      } else if (forwardedHost) {
+        appUrl = `${forwardedProto}://${forwardedHost}`;
+      } else {
+        appUrl = "https://app.oecofs.com";
+      }
+    }
+    appUrl = appUrl.replace(/\/$/, "");
+
+    // O redirecionamento vai obrigatoriamente para o /auth/callback autenticar a sessão via PKCE
+    // e em seguida direciona para /auth/reset-password?type=invite para o usuário definir sua senha inicial
+    const safeNext = encodeURIComponent("/auth/reset-password?type=invite");
+    const redirectTo = `${appUrl}/auth/callback?next=${safeNext}`;
 
     let finalUserId: string | null = null;
     let inviteLink: string | null = null;
@@ -116,6 +146,7 @@ export async function POST(request: Request) {
         data: {
           role,
           company_id: companyId,
+          must_set_password: true,
         },
       });
 
@@ -138,13 +169,14 @@ export async function POST(request: Request) {
             data: {
               role,
               company_id: companyId,
+              must_set_password: true,
             },
           },
         });
 
       if (!genError && genData?.user?.id) {
         finalUserId = genData.user.id;
-        inviteLink = genData.properties?.action_link || null;
+        inviteLink = buildConfirmLink(appUrl, genData.properties.hashed_token, "invite");
       } else {
         // Se ainda falhar (ex: usuário já existe em auth.users), gera link de primeiro acesso / recuperação
         const { data: recoveryData, error: recoveryError } =
@@ -168,7 +200,7 @@ export async function POST(request: Request) {
         }
 
         finalUserId = recoveryData.user.id;
-        inviteLink = recoveryData.properties?.action_link || null;
+        inviteLink = buildConfirmLink(appUrl, recoveryData.properties.hashed_token, "recovery");
       }
     }
 

@@ -88,7 +88,7 @@ export default function ObrasLoginPage() {
                 Senha
               </label>
               <Link
-                href="/auth/reset-password"
+                href="/auth/reset-password?from=obras"
                 className="text-[11px] font-bold text-[#2C1810] hover:underline"
               >
                 Esqueceu?
