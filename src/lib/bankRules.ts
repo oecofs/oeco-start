@@ -207,7 +207,7 @@ export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]
       amount_min = amount_max = min;
     } else if (max / min <= 1.5) {
       amount_mode = "range";
-      amount_min = Math.floor(round2(min * 0.9));
+      amount_min = Math.max(0.01, Math.floor(round2(min * 0.9)));
       amount_max = Math.ceil(round2(max * 1.1));
     }
 
@@ -236,4 +236,22 @@ export function suggestRulesFromHistory(history: HistoryRow[], rules: BankRule[]
     });
   }
   return out.sort((a, b) => b.occurrences - a.occurrences);
+}
+
+/** Lê um valor digitado em R$ (aceita "1.234,56", "350.50", "2500"). Devolve null se for inválido. */
+export function parseMoney(input: string): number | null {
+  let s = input.trim();
+  if (s.includes(",")) {
+    s = s.replace(/\./g, "").replace(",", ".");
+  } else if (s.includes(".")) {
+    const last = s.lastIndexOf(".");
+    const after = s.length - last - 1;
+    if (after === 1 || after === 2) {
+      s = s.slice(0, last).replace(/\./g, "") + "." + s.slice(last + 1);
+    } else {
+      s = s.replace(/\./g, "");
+    }
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  return parseFloat(s);
 }

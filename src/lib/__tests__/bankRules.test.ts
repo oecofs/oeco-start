@@ -5,6 +5,7 @@ import {
   ruleMatches,
   buildRuleSuggestions,
   suggestRulesFromHistory,
+  parseMoney,
   type HistoryRow,
   type BankRule,
   type RuleCategory,
@@ -239,5 +240,28 @@ describe("suggestRulesFromHistory", () => {
   it("limite de 1,5x entre menor e maior valor", () => {
     expect(suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -150, -100]), [])[0].amount_mode).toBe("range");
     expect(suggestRulesFromHistory(three("ALUGUEL SALA", [-100, -151, -100]), [])[0].amount_mode).toBe("any");
+  });
+});
+
+describe("range mínimo", () => {
+  it("nunca fica abaixo de 0,01", () => {
+    const [a] = suggestRulesFromHistory([-1, -1.2, -1.4].map((a) => ({ description: "TARIFA BANCO", amount: a, category_id: "c1", cost_center: null, is_reconciled: true })), []);
+    expect(a).toMatchObject({ amount_mode: "range", amount_min: 0.01 });
+  });
+});
+
+describe("parseMoney", () => {
+  it.each([
+    ["1.234,56", 1234.56],
+    ["350,5", 350.5],
+    ["350.50", 350.5],
+    ["2500.00", 2500],
+    ["1.500", 1500],
+    ["1500", 1500],
+    ["12abc", null],
+    ["", null],
+    ["-5", null],
+  ])("%s", (input, out) => {
+    expect(parseMoney(input)).toBe(out);
   });
 });

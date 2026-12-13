@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Modal from "@/components/ui/Modal";
 import { createClient } from "@/lib/supabase/client";
-import { ruleConfidence, ruleMatches, type BankRule, type RuleCategory } from "@/lib/bankRules";
+import { parseMoney, ruleConfidence, ruleMatches, type BankRule, type RuleCategory } from "@/lib/bankRules";
 
 type Props = {
   isOpen: boolean;
@@ -19,11 +19,6 @@ type Props = {
 const inputCls =
   "w-full text-base sm:text-sm px-3.5 py-2.5 sm:py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-primary focus:border-transparent outline-none";
 const labelCls = "block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1";
-
-function parseMoney(s: string): number {
-  const n = parseFloat(s.replace(/\./g, "").replace(",", "."));
-  return Number.isFinite(n) ? n : NaN;
-}
 
 function moneyToInput(n: number | null | undefined): string {
   return n === null || n === undefined ? "" : String(n).replace(".", ",");
@@ -82,8 +77,10 @@ export default function BankRuleModal({
   const parents = categories.filter((c) => c.type === direction && !c.parent_id);
   const children = parentId ? categories.filter((c) => c.parent_id === parentId) : [];
 
-  const min = parseMoney(minStr);
-  const max = parseMoney(maxStr);
+  const minP = parseMoney(minStr);
+  const maxP = parseMoney(maxStr);
+  const min = minP ?? NaN;
+  const max = maxP ?? NaN;
 
   const preview = useMemo(() => {
     const rule: BankRule = {
@@ -105,6 +102,8 @@ export default function BankRuleModal({
 
   function validate(): string | null {
     if (text.trim().length < 3) return "Escreva pelo menos 3 letras no texto do extrato.";
+    if (amountMode !== "any" && minStr.trim() && minP === null) return "Valor inválido. Ex.: 1.234,56";
+    if (amountMode === "range" && maxStr.trim() && maxP === null) return "Valor inválido. Ex.: 1.234,56";
     if (amountMode === "exact" && !(min > 0)) return "Informe um valor maior que zero.";
     if (amountMode === "range") {
       if (!(min > 0) || !(max > 0)) return "Informe os valores mínimo e máximo, maiores que zero.";
