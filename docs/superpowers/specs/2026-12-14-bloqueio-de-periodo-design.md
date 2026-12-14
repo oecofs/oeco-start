@@ -35,7 +35,7 @@ Hoje nenhuma das duas visões funciona direito. Veja "Defeitos atuais".
 
 ## Fora deste trabalho
 
-- Travar contas a pagar, recebíveis ou outros cadastros em si. A trava é só nas **transações bancárias** do mês.
+- Travar a edição de contas a pagar, recebíveis ou outros cadastros em si. A trava é nas **transações bancárias** do mês (apagar um cadastro usado nelas é impedido; ver "Pontos de atenção").
   - Exceção: uma ação que altera a transação, como vincular um pagamento ou recebimento, fica bloqueada porque mexe na transação.
 - Botão do cliente para "desfazer a finalização". Não foi pedido; finalizar de novo continua possível, como hoje.
 - Configurar por empresa se ela é "atendida pela Oeco". O tipo de fechamento é decidido **por quem clica**.
@@ -118,6 +118,12 @@ Hoje nenhuma das duas visões funciona direito. Veja "Defeitos atuais".
 
 - **Recálculo de "Conciliada" (058).** O trigger de categorias atualiza `is_reconciled` de transações em meses sem saldo de fechamento salvo. Com a trava nova, ele precisa **também pular os meses bloqueados**. Senão, mudar uma categoria-pai dá erro.
 - **Saldos de fechamento.** Corrigir o salvamento (defeito 2) faz a 058 parar de recalcular os meses finalizados, porque ela usa essa tabela como "mês fechado". Isso é o comportamento esperado: o mês finalizado não muda de status sozinho.
+- **Apagar cadastros usados num mês bloqueado (decisão do dono: impedir).**
+  - Apagar categoria, conta bancária, conta a pagar, recebível, fatura ou parcela de cartão, ou processo **não é permitido** quando alguma transação de mês bloqueado aponta para ele. Os `ON DELETE SET NULL` cairiam no trigger e mudariam o mês.
+  - A tela correspondente mostra: "Este cadastro é usado num mês bloqueado pela Oeco. Peça ao master para desbloquear."
+  - Essas telas também conferem o erro e não podem parecer que apagaram.
+- **Saldos de fechamento desatualizados (decisão do Claude).** Toda criação, edição ou exclusão de transação num mês sem bloqueio **apaga os saldos de fechamento salvos daquele mês e dos meses seguintes** da mesma conta. Com isso, Dashboard e KPIs voltam a calcular ao vivo, em vez de usar um saldo velho. Finalizar de novo grava os saldos outra vez. Não há preenchimento retroativo: os saldos só são salvos a partir dos próximos "Finalizar". O saldo da tela de Transações (066) já calcula sempre ao vivo.
+- **Excluir a empresa inteira (decisão do Claude).** A exclusão em cascata de uma empresa apaga as transações dela mesmo com meses bloqueados. Excluir a empresa é uma ação do master, e travar isso impediria remover uma empresa. O trigger reconhece esse caso: a empresa já não existe mais na hora da exclusão.
 - **Impersonação.** Quando o master está "vendo como" outro usuário, `isMaster` é falso na tela, então os botões de bloquear e desbloquear não aparecem. No banco vale o usuário real.
 
 ## Testes esperados
