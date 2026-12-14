@@ -55,7 +55,7 @@ export default function PeriodPicker({
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 sm:left-1/2 sm:-translate-x-1/2 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-gray-200 shadow-2xl z-50 p-4 space-y-3">
+        <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-gray-200 shadow-2xl z-50 p-4 space-y-3">
           <p className="text-xs text-gray-500">Para ver um dia só, escolha a mesma data nos dois campos.</p>
           <div className="grid grid-cols-2 gap-2">
             <label className="block">

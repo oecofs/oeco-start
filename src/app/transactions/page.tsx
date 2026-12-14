@@ -2,7 +2,8 @@
 
 export const dynamic = "force-dynamic";
 
-import { Fragment, useState, useEffect, useCallback, useMemo, Suspense } from "react";
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef, Suspense } from "react";
+import { createLatestRequest } from "@/lib/latestRequest";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
@@ -137,6 +138,7 @@ function TransactionsContent() {
   const [contractsList, setContractsList] = useState<{ id: string; client_name: string; title: string }[]>([]);
   const [bankAccounts, setBankAccounts] = useState<{ id: string; name: string }[]>([]);
   const [openings, setOpenings] = useState<Record<string, number> | null>(null);
+  const latestFetch = useRef(createLatestRequest());
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [showAccountFilter, setShowAccountFilter] = useState(false);
 
@@ -227,6 +229,7 @@ function TransactionsContent() {
 
   const fetchTransactions = useCallback(async () => {
     if (!selectedCompany) {
+      latestFetch.current.next();
       setTransactions([]);
       setHistoricalTransactions([]);
       setRules([]);
@@ -236,9 +239,11 @@ function TransactionsContent() {
       return;
     }
 
+    const requestId = latestFetch.current.next();
     setLoading(true);
-    // 1. Transações do mês ou do período escolhido (em páginas de 1.000)
-    const data = await fetchAllTransactionsInRange<Transaction>(async (from, to) => {
+    // 1. Transações do mês ou do período escolhido (em páginas de 1.000) + saldo de abertura,
+    //    buscados juntos para nunca misturar a lista de um período com o saldo de outro.
+    const transactionsPromise = fetchAllTransactionsInRange<Transaction>(async (from, to) => {
       const { data: page, error } = await supabase
         .from("transactions")
         .select("*")
@@ -251,13 +256,15 @@ function TransactionsContent() {
       if (error) throw error;
       return page || [];
     }).catch(() => null);
-    setTransactions(data || []);
-
     // Saldo de cada conta no início do período (sem saldo confiável → null, a tela avisa)
-    const { data: balData, error: balError } = await supabase.rpc("account_balances_before", {
+    const balancePromise = supabase.rpc("account_balances_before", {
       p_company_id: selectedCompany.id,
       p_date: activePeriod.from,
     });
+    const [data, { data: balData, error: balError }] = await Promise.all([transactionsPromise, balancePromise]);
+    // Uma busca mais nova (outro mês/período) já começou: descarta esta resposta
+    if (!latestFetch.current.isLatest(requestId)) return;
+    setTransactions(data || []);
     setOpenings(
       data && !balError && balData
         ? Object.fromEntries(
@@ -302,7 +309,7 @@ function TransactionsContent() {
 
     await loadPayablesData();
 
-    setLoading(false);
+    if (latestFetch.current.isLatest(requestId)) setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase, activePeriod.from, activePeriod.to, selectedCompany]);
 
