@@ -776,11 +776,14 @@ export default function CompaniesManager() {
                                   type="button"
                                   onClick={() => {
                                     selectCompany(comp.id);
-                                    impersonateUser({
-                                      userId: m.user_id,
-                                      email: m.email,
-                                      role: m.role as any,
-                                    });
+                                    impersonateUser(
+                                      {
+                                        userId: m.user_id,
+                                        email: m.email,
+                                        role: m.role as any,
+                                      },
+                                      comp.id
+                                    );
                                   }}
                                   className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition-colors flex items-center gap-1 cursor-pointer"
                                   title={`Personificar e visualizar o sistema exatamente como ${m.email}`}

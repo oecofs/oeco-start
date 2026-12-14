@@ -92,7 +92,7 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
   }, [pathname]);
 
   // O papel vale por empresa: ao trocar para outra empresa dele, o menu completo volta
-  const isProfessional = selectedCompany?.role === "professional" && !impersonatedUser;
+  const isProfessional = selectedCompany?.role === "professional";
 
   const fullNavItems = [
     { href: "/dashboard", label: "Dashboard", icon: "📊" },
@@ -155,6 +155,8 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
                 ? "Administrador"
                 : impersonatedUser.role === "operator"
                 ? "Operador Financeiro"
+                : impersonatedUser.role === "professional"
+                ? "Profissional parceiro"
                 : "Visualizador (Leitura)"}
               )
             </span>

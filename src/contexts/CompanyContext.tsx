@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
@@ -21,7 +21,7 @@ export type Company = {
 export type ImpersonatedUser = {
   userId: string;
   email: string;
-  role: "admin" | "operator" | "viewer";
+  role: NonNullable<Company["role"]>;
 };
 
 type CompanyContextType = {
@@ -39,7 +39,7 @@ type CompanyContextType = {
   selectCompany: (companyId: string) => void;
   refreshCompanies: () => Promise<void>;
   refreshModules: () => Promise<void>;
-  impersonateUser: (user: ImpersonatedUser) => void;
+  impersonateUser: (user: ImpersonatedUser, companyId?: string) => Promise<void>;
   stopImpersonating: () => void;
   createCompany: (
     name: string,
@@ -98,6 +98,8 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
   const [realIsMaster, setRealIsMaster] = useState(false);
   const [baseUserRole, setBaseUserRole] = useState<"master" | "admin" | "operator" | "viewer" | "professional" | null>(null);
   const [impersonatedUser, setImpersonatedUser] = useState<ImpersonatedUser | null>(null);
+  // Na visualização, a renovação automática da sessão não pode trazer de volta a lista do master
+  const impersonatingRef = useRef(false);
   const [loading, setLoading] = useState(true);
 
   // Estados efetivos para a UI
@@ -340,8 +342,9 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN" || event === "USER_UPDATED" || event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") {
-        fetchCompaniesData();
+        if (!impersonatingRef.current) fetchCompaniesData();
       } else if (event === "SIGNED_OUT") {
+        impersonatingRef.current = false;
         setRealIsMaster(false);
         setBaseUserRole(null);
         setImpersonatedUser(null);
@@ -357,44 +360,66 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
 
   // Profissional parceiro só pode ficar na própria área (/beauty/pro) e nas rotas públicas
   useEffect(() => {
-    if (loading || impersonatedUser) return;
+    if (loading) return;
     if (selectedCompany?.role === "professional" && !isProAllowedPath(pathname)) {
       router.replace(PRO_HOME);
     }
-  }, [loading, impersonatedUser, selectedCompany, pathname, router]);
+  }, [loading, selectedCompany, pathname, router]);
 
+  // Visualizar como outro usuário: troca a lista de empresas pela dele, com o papel
+  // dele em cada uma, como se ele estivesse logado.
   const impersonateUser = useCallback(
-    (target: ImpersonatedUser) => {
+    async (target: ImpersonatedUser, companyId?: string) => {
       if (!realIsMaster) {
         console.warn("Apenas usuários master podem impersonar outros usuários.");
         return;
       }
-      setImpersonatedUser(target);
-      if (selectedCompany) {
-        fetchModulesData(selectedCompany.id, false, selectedCompany.segment, target.userId, target.role);
+
+      const { data: targetComps } = await supabase
+        .from("user_companies")
+        .select("company_id, role")
+        .eq("user_id", target.userId);
+
+      const compIds = (targetComps || []).map((uc) => uc.company_id);
+      const { data: compsList } = compIds.length
+        ? await supabase.from("companies").select("*").in("id", compIds).order("name")
+        : { data: [] as Company[] };
+
+      const targetCompanies: Company[] = (compsList || []).map((c) => ({
+        ...c,
+        role: targetComps!.find((uc) => uc.company_id === c.id)?.role,
+      }));
+
+      const preferredId = companyId ?? selectedCompany?.id;
+      const active = targetCompanies.find((c) => c.id === preferredId) || targetCompanies[0] || null;
+
+      impersonatingRef.current = true;
+      setCompanies(targetCompanies);
+      setSelectedCompany(active);
+      setImpersonatedUser({ ...target, role: (active?.role as ImpersonatedUser["role"]) ?? target.role });
+      if (active) {
+        fetchModulesData(active.id, false, active.segment, target.userId, active.role);
+      } else {
+        setAccessibleModules([]);
       }
     },
-    [realIsMaster, selectedCompany, fetchModulesData]
+    [realIsMaster, selectedCompany, fetchModulesData, supabase]
   );
 
   const stopImpersonating = useCallback(() => {
+    impersonatingRef.current = false;
     setImpersonatedUser(null);
-    if (selectedCompany) {
-      fetchModulesData(
-        selectedCompany.id,
-        realIsMaster,
-        selectedCompany.segment,
-        undefined,
-        selectedCompany.role === "professional" ? "professional" : undefined
-      );
-    }
-  }, [selectedCompany, realIsMaster, fetchModulesData]);
+    fetchCompaniesData();
+  }, [fetchCompaniesData]);
 
   const selectCompany = (companyId: string) => {
     const target = companies.find((c) => c.id === companyId);
     if (target) {
       setSelectedCompany(target);
-      if (typeof window !== "undefined") {
+      if (impersonatedUser) {
+        // Na visualização, a lista é a do usuário: o papel muda conforme a empresa
+        setImpersonatedUser({ ...impersonatedUser, role: target.role as ImpersonatedUser["role"] });
+      } else if (typeof window !== "undefined") {
         localStorage.setItem(LOCAL_STORAGE_KEY, target.id);
       }
       fetchModulesData(
@@ -402,7 +427,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
         isMaster,
         target.segment,
         impersonatedUser?.userId,
-        impersonatedUser?.role ?? (target.role === "professional" ? "professional" : undefined)
+        impersonatedUser ? target.role : target.role === "professional" ? "professional" : undefined
       );
     }
   };
