@@ -336,11 +336,12 @@ timeline
 | :---: | :--- | :--- | :---: |
 | **1.1** | **Banco Estoque** | Execução da `039_inventory_module.sql` no Supabase (Lotes, Marcas, Unidades Métricas, Kardex). | ⏳ **Pronto para rodar** |
 | **1.2** | **Tela Estoque** | Construção da interface `/inventory` (Cadastro de itens, entradas de compra e kardex). | A seguir |
-| **2.1** | **Banco Agendamento** | Migration `040_beauty_scheduling_module.sql` com tabelas de expediente, bloqueios e as 2 RPCs atômicas. | Planejado |
-| **2.2** | **Tela da Agenda** | Criação do painel `/beauty/agenda` com FullCalendar React e regras de visualização do parceiro vs dono. | Planejado |
-| **2.3** | **Agendamento Público** | Página web responsiva para cliente final agendar via link do WhatsApp / Instagram com One-Click Booking. | Planejado |
-| **3.1** | **Comandas & Comissões** | Sistema de comandas integradas ao estoque e fechamento do extrato da Lei do Salão Parceiro. | Planejado |
-| **3.2** | **CRM & Retenção** | Painel de clientes sumidos (30/60 dias), reengajamento 1-a-1 e exportação de listas segmentadas. | Planejado |
+| **2.1** | **Banco Agendamento** | Migration `040_beauty_scheduling_module.sql` com tabelas de expediente, bloqueios e as 2 RPCs atômicas. | ✅ **Concluído** |
+| **2.2** | **Tela da Agenda** | Criação do painel `/beauty/agenda` com FullCalendar React e regras de visualização do parceiro vs dono. | ✅ **Concluído** |
+| **2.3** | **Agendamento Público** | Página web responsiva para cliente final agendar via link do WhatsApp / Instagram com One-Click Booking. | ✅ **Concluído** |
+| **3.1** | **Comandas & Comissões** | Sistema de comandas integradas ao estoque e fechamento do extrato da Lei do Salão Parceiro. | ✅ **Concluído** |
+| **3.2** | **CRM & Retenção** | Painel de clientes sumidos (30/60 dias), reengajamento 1-a-1 e exportação de listas segmentadas. | ✅ **Concluído** |
+| **3.3** | **Profissional Parceiro** | Login restrito do profissional (só a própria agenda, comandas e extrato; sem faturamento), convite ligado ao cadastro e telefone do cliente oculto por padrão (migrations 056–064). | ✅ **Concluído** (testado com login real em 13/12/2026) |
 | **4.0** | **Ativos & Patrimônio** | Tombamento, QR Code, depreciação linear e ordens de manutenção preventiva. | Futuro |
 
 ---
