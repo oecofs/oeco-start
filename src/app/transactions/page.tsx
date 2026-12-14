@@ -2,12 +2,23 @@
 
 export const dynamic = "force-dynamic";
 
-import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef, Suspense } from "react";
+import { createLatestRequest } from "@/lib/latestRequest";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
+import PeriodPicker from "@/components/PeriodPicker";
+import {
+  Period,
+  monthPeriod,
+  parsePeriodParams,
+  monthsInRange,
+  fetchAllTransactionsInRange,
+  computePeriodBalances,
+} from "@/lib/ledger/periodBalance";
+import PeriodBalanceCards from "@/components/PeriodBalanceCards";
 import FinalizeReconciliationModal from "@/components/FinalizeReconciliationModal";
 import { isReconciled } from "@/lib/reconciliation";
 import { buildRuleSuggestions, BankRule, HistoryRow } from "@/lib/bankRules";
@@ -78,6 +89,25 @@ function TransactionsContent() {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }
 
+  // Período (dia ou intervalo) vindo da URL: ?de=AAAA-MM-DD&ate=AAAA-MM-DD. Sem ele, vale o mês.
+  const deParam = searchParams.get("de");
+  const ateParam = searchParams.get("ate");
+  const customPeriod = useMemo(() => parsePeriodParams(deParam, ateParam), [deParam, ateParam]);
+  const isPeriodMode = customPeriod !== null;
+
+  function setCustomPeriod(p: Period | null) {
+    const params = new URLSearchParams(searchParams.toString());
+    if (p) {
+      params.set("de", p.from);
+      params.set("ate", p.to);
+    } else {
+      params.delete("de");
+      params.delete("ate");
+    }
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
+
   // Mês inicial vindo da URL ou atual
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const urlMonth = searchParams.get("month");
@@ -85,6 +115,9 @@ function TransactionsContent() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   });
+
+  // Intervalo efetivamente mostrado: o período escolhido ou o mês inteiro
+  const activePeriod: Period = customPeriod ?? monthPeriod(selectedMonth);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [historicalTransactions, setHistoricalTransactions] = useState<HistoryRow[]>([]);
@@ -104,6 +137,8 @@ function TransactionsContent() {
   const [allReceivables, setAllReceivables] = useState<any[]>([]);
   const [contractsList, setContractsList] = useState<{ id: string; client_name: string; title: string }[]>([]);
   const [bankAccounts, setBankAccounts] = useState<{ id: string; name: string }[]>([]);
+  const [openings, setOpenings] = useState<Record<string, number> | null>(null);
+  const latestFetch = useRef(createLatestRequest());
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [showAccountFilter, setShowAccountFilter] = useState(false);
 
@@ -194,6 +229,7 @@ function TransactionsContent() {
 
   const fetchTransactions = useCallback(async () => {
     if (!selectedCompany) {
+      latestFetch.current.next();
       setTransactions([]);
       setHistoricalTransactions([]);
       setRules([]);
@@ -203,15 +239,39 @@ function TransactionsContent() {
       return;
     }
 
+    const requestId = latestFetch.current.next();
     setLoading(true);
-    // 1. Transações do mês atual
-    const { data } = await supabase
-      .from("transactions")
-      .select("*")
-      .eq("company_id", selectedCompany.id)
-      .eq("month_ref", selectedMonth)
-      .order("date", { ascending: false });
+    // 1. Transações do mês ou do período escolhido (em páginas de 1.000) + saldo de abertura,
+    //    buscados juntos para nunca misturar a lista de um período com o saldo de outro.
+    const transactionsPromise = fetchAllTransactionsInRange<Transaction>(async (from, to) => {
+      const { data: page, error } = await supabase
+        .from("transactions")
+        .select("*")
+        .eq("company_id", selectedCompany.id)
+        .gte("date", activePeriod.from)
+        .lte("date", activePeriod.to)
+        .order("date", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (error) throw error;
+      return page || [];
+    }).catch(() => null);
+    // Saldo de cada conta no início do período (sem saldo confiável → null, a tela avisa)
+    const balancePromise = supabase.rpc("account_balances_before", {
+      p_company_id: selectedCompany.id,
+      p_date: activePeriod.from,
+    });
+    const [data, { data: balData, error: balError }] = await Promise.all([transactionsPromise, balancePromise]);
+    // Uma busca mais nova (outro mês/período) já começou: descarta esta resposta
+    if (!latestFetch.current.isLatest(requestId)) return;
     setTransactions(data || []);
+    setOpenings(
+      data && !balError && balData
+        ? Object.fromEntries(
+            (balData as { bank_account_id: string; balance: number }[]).map((r) => [r.bank_account_id, Number(r.balance)])
+          )
+        : null
+    );
 
     // 2. Histórico de transações conciliadas da empresa (base para sugerir novas regras)
     const { data: histData } = await supabase
@@ -229,7 +289,7 @@ function TransactionsContent() {
       .from("receivables")
       .select("*")
       .eq("company_id", selectedCompany.id)
-      .eq("month_ref", selectedMonth)
+      .in("month_ref", monthsInRange(activePeriod))
       .eq("is_active", true);
     setReceivables(recData || []);
 
@@ -249,9 +309,9 @@ function TransactionsContent() {
 
     await loadPayablesData();
 
-    setLoading(false);
+    if (latestFetch.current.isLatest(requestId)) setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase, selectedMonth, selectedCompany]);
+  }, [supabase, activePeriod.from, activePeriod.to, selectedCompany]);
 
   // Regras de conciliação da empresa (todas, inclusive pausadas e ignoradas)
   async function fetchRules() {
@@ -465,6 +525,22 @@ function TransactionsContent() {
     filterLevel3SubId,
     categories,
   ]);
+
+  // Saldo do período por conta marcada. Usa TODAS as transações carregadas
+  // (os filtros de status/tipo/categoria só escondem linhas; o saldo é o do extrato).
+  const balanceAccountIds = useMemo(
+    () => (selectedAccountIds.length > 0 ? selectedAccountIds : bankAccounts.map((a) => a.id)),
+    [selectedAccountIds, bankAccounts]
+  );
+  const periodBalances = useMemo(() => {
+    if (!openings) return null;
+    const selected = Object.fromEntries(
+      balanceAccountIds.filter((id) => id in openings).map((id) => [id, openings[id]])
+    );
+    return computePeriodBalances(selected, transactions);
+  }, [openings, balanceAccountIds, transactions]);
+  // Linha "Saldo ao fim do dia" só faz sentido com uma conta (é como o extrato do banco)
+  const dailyBalanceAccountId = balanceAccountIds.length === 1 ? balanceAccountIds[0] : null;
 
   const allReconciled =
     transactions.length > 0 && transactions.every((t) => t.is_reconciled || t.is_internal_transfer);
@@ -910,7 +986,9 @@ function TransactionsContent() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `transacoes_conciliadas_${selectedMonth}.csv`;
+    link.download = isPeriodMode
+      ? `transacoes_conciliadas_${activePeriod.from}_a_${activePeriod.to}.csv`
+      : `transacoes_conciliadas_${selectedMonth}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -995,7 +1073,8 @@ function TransactionsContent() {
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2 flex-wrap items-center">
-            <MonthSelector value={selectedMonth} onChange={setSelectedMonth} />
+            {!isPeriodMode && <MonthSelector value={selectedMonth} onChange={setSelectedMonth} />}
+            <PeriodPicker value={customPeriod} onChange={setCustomPeriod} defaultPeriod={activePeriod} />
             {bankAccounts.length > 1 && (
               <div className="relative">
                 <button
@@ -1098,6 +1177,15 @@ function TransactionsContent() {
           />
         ) : (
         <>
+        {/* Saldo do período por conta (para conferir com o extrato) */}
+        {!loading && selectedCompany && (
+          <PeriodBalanceCards
+            accounts={bankAccounts.filter((a) => balanceAccountIds.includes(a.id))}
+            byAccount={periodBalances ? periodBalances.byAccount : null}
+            total={periodBalances && balanceAccountIds.length > 1 ? periodBalances.total : null}
+          />
+        )}
+
         {/* Banner de Filtro de Recebível Vinculado (vindo de Contratos) */}
         {filterReceivableId && (
           <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-indigo-900 font-semibold shadow-xs">
@@ -1272,7 +1360,7 @@ function TransactionsContent() {
           )}
         </div>
 
-        {allReconciled && (
+        {allReconciled && !isPeriodMode && (
           <div className="bg-green-50 border border-green-200 rounded-lg p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
             <p className="text-sm text-green-700 font-medium">✅ Todas as transações foram conciliadas!</p>
             <button
@@ -1333,9 +1421,31 @@ function TransactionsContent() {
                     const subIsSelected = isSubcategory(trx.category_id);
                     const subs = parentId ? getSubcategories(parentId) : [];
                     const suggestion = suggestionsMap.get(trx.id);
+                    // Lista do mais novo para o mais antigo: o saldo do fim do dia vai no topo do grupo do dia
+                    const dayEndBalance =
+                      dailyBalanceAccountId &&
+                      periodBalances &&
+                      (index === 0 || filteredTransactions[index - 1].date !== trx.date)
+                        ? periodBalances.endOfDay[dailyBalanceAccountId]?.[trx.date]
+                        : undefined;
 
                     return (
-                      <tr key={trx.id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                      <Fragment key={trx.id}>
+                      {dayEndBalance !== undefined && (
+                        <tr className="bg-slate-50 border-b border-slate-200">
+                          <td colSpan={11} className="py-2 px-2 md:px-3">
+                            <div className="sticky left-0 flex items-center justify-between gap-3 w-[calc(100vw-3rem)] md:w-auto text-xs">
+                              <span className="font-semibold text-slate-600">
+                                Saldo ao fim de {trx.date.split("-").reverse().slice(0, 2).join("/")}
+                              </span>
+                              <span className={`font-extrabold ${dayEndBalance < 0 ? "text-red-600" : "text-slate-900"}`}>
+                                {formatCurrency(dayEndBalance)}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      <tr className="border-b border-gray-50 hover:bg-gray-50/50">
                         <td className="py-2 px-2 md:px-3 text-center whitespace-nowrap relative">
                           <button
                             onClick={() => setTransferMenuId(transferMenuId === trx.id ? null : trx.id)}
@@ -1700,6 +1810,7 @@ function TransactionsContent() {
                           )}
                         </td>
                       </tr>
+                      </Fragment>
                     );
                   })}
                 </tbody>
