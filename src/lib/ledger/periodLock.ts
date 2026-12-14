@@ -61,3 +61,14 @@ export function isPeriodLockedError(err: { message?: string } | null | undefined
 export function finalizeLookup(companyId: string, monthRef: string): { company_id: string; month_ref: string } {
   return { company_id: companyId, month_ref: monthRef };
 }
+
+// Separa as linhas que caem em mês bloqueado (não podem ser gravadas) das demais.
+export function splitByLockedMonths<T extends { month_ref: string }>(
+  rows: T[],
+  locked: Set<string>
+): { allowed: T[]; blocked: T[] } {
+  const allowed: T[] = [];
+  const blocked: T[] = [];
+  for (const r of rows) (locked.has(r.month_ref) ? blocked : allowed).push(r);
+  return { allowed, blocked };
+}

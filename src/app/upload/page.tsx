@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { splitByLockedMonths, isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import { parseOFX, type ParsedTransaction } from "@/lib/parsers/ofx";
 import { parseCSV, type ColumnMapping } from "@/lib/parsers/csv";
 import * as XLSX from "xlsx";
@@ -206,6 +207,34 @@ export default function UploadPage() {
         return;
       }
 
+      // Meses bloqueados pela Oeco não recebem transações novas
+      let lockedMonths = new Set<string>();
+      if (selectedCompany) {
+        const { data: lockedRows, error: lockedErr } = await supabase
+          .from("reconciliation_status")
+          .select("month_ref")
+          .eq("company_id", selectedCompany.id)
+          .in("month_ref", monthRefs)
+          .not("locked_at", "is", null);
+        if (lockedErr) {
+          setError(`Não foi possível conferir os meses bloqueados: ${lockedErr.message}`);
+          setImporting(false);
+          return;
+        }
+        lockedMonths = new Set((lockedRows || []).map((r) => r.month_ref));
+      }
+      const { allowed: toInsert, blocked } = splitByLockedMonths(newTransactions, lockedMonths);
+      const blockedMsg =
+        blocked.length > 0
+          ? `${blocked.length} transações de ${Array.from(new Set(blocked.map((t) => t.month_ref.split("-").reverse().join("/")))).join(", ")} não foram importadas: mês bloqueado pela Oeco.`
+          : "";
+
+      if (toInsert.length === 0) {
+        setError(blockedMsg);
+        setImporting(false);
+        return;
+      }
+
       // Buscar o ID do usuário logado
       const { data: { user } } = await supabase.auth.getUser();
       
@@ -213,8 +242,8 @@ export default function UploadPage() {
       const BATCH_SIZE = 50;
       let insertError = null;
       
-      for (let i = 0; i < newTransactions.length; i += BATCH_SIZE) {
-        const batch = newTransactions.slice(i, i + BATCH_SIZE);
+      for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+        const batch = toInsert.slice(i, i + BATCH_SIZE);
         const { error } = await supabase
           .from("transactions")
           .upsert(
@@ -238,6 +267,11 @@ export default function UploadPage() {
         }
       }
 
+      if (insertError && isPeriodLockedError(insertError)) {
+        setError(PERIOD_LOCKED_MESSAGE);
+        setImporting(false);
+        return;
+      }
       if (insertError) {
         setError(`Erro: ${insertError.message} | Code: ${insertError.code} | Details: ${insertError.details || "N/A"} | Hint: ${insertError.hint || "N/A"}`);
         setImporting(false);
@@ -245,12 +279,18 @@ export default function UploadPage() {
       }
 
       setSuccess(
-        newTransactions.length + " transações importadas!" +
-        (skipped > 0 ? " " + skipped + " duplicadas ignoradas." : "")
+        toInsert.length + " transações importadas!" +
+        (skipped > 0 ? " " + skipped + " duplicadas ignoradas." : "") +
+        (blockedMsg ? " " + blockedMsg : "")
       );
-      setTimeout(() => {
-        router.push("/transactions");
-      }, 2000);
+      // Com transações de fora (mês bloqueado), fica na tela para a pessoa ler o aviso
+      if (!blockedMsg) {
+        setTimeout(() => {
+          router.push("/transactions");
+        }, 2000);
+      } else {
+        setImporting(false);
+      }
     } catch {
       setError("Erro inesperado ao importar.");
       setImporting(false);

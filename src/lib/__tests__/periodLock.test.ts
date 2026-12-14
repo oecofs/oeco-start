@@ -4,6 +4,7 @@ import {
   periodActions,
   isPeriodLockedError,
   finalizeLookup,
+  splitByLockedMonths,
   PERIOD_LOCKED_MESSAGE,
   RECORD_LOCKED_MESSAGE,
   type PeriodStatusRow,
@@ -102,5 +103,18 @@ describe("mensagens", () => {
 describe("finalizeLookup", () => {
   it("finalizeLookup filtra por empresa", () => {
     expect(finalizeLookup("c1", "2026-07")).toEqual({ company_id: "c1", month_ref: "2026-07" });
+  });
+});
+
+describe("splitByLockedMonths", () => {
+  it("splitByLockedMonths separa os meses bloqueados", () => {
+    const rows = [
+      { month_ref: "2026-06", id: "a" },
+      { month_ref: "2026-07", id: "b" },
+      { month_ref: "2026-06", id: "c" },
+    ];
+    const { allowed, blocked } = splitByLockedMonths(rows, new Set(["2026-06"]));
+    expect(allowed.map((r) => r.id)).toEqual(["b"]);
+    expect(blocked.map((r) => r.id)).toEqual(["a", "c"]);
   });
 });
