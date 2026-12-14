@@ -21,6 +21,11 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [needsPasswordSet, setNeedsPasswordSet] = useState(false);
 
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
+
   // Barra lateral do desktop: expandida (ícones + nomes) ou recolhida (só ícones).
   // A escolha fica salva neste navegador.
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -275,6 +280,17 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
               })}
             </nav>
 
+            <div className="px-3 pb-3">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex items-center gap-3 px-3.5 py-3 min-h-[44px] rounded-xl text-sm font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+              >
+                <span className="text-xl">🚪</span>
+                <span className="flex-1 text-left">Sair da conta</span>
+              </button>
+            </div>
+
             {/* Rodapé da Gaveta */}
             <div className="p-3.5 border-t border-gray-100 bg-slate-50/80 flex items-center justify-between text-xs text-gray-500">
               <span className="text-[11px]">OECO Sistema Financeiro</span>
@@ -380,6 +396,21 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
             );
           })}
         </nav>
+
+        <div className="p-2 border-t border-gray-100">
+          <button
+            type="button"
+            onClick={handleLogout}
+            title={isCollapsed ? "Sair da conta" : undefined}
+            aria-label="Sair da conta"
+            className={`w-full flex items-center py-2.5 rounded-xl text-sm font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer ${
+              isCollapsed ? "justify-center" : "gap-3 px-5"
+            }`}
+          >
+            <span className="text-lg">🚪</span>
+            {!isCollapsed && <span className="truncate">Sair da conta</span>}
+          </button>
+        </div>
       </aside>
 
       {/* Conteúdo Principal */}
