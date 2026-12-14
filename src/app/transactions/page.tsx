@@ -20,6 +20,14 @@ import {
 } from "@/lib/ledger/periodBalance";
 import PeriodBalanceCards from "@/components/PeriodBalanceCards";
 import FinalizeReconciliationModal from "@/components/FinalizeReconciliationModal";
+import PeriodStatusBar from "@/components/PeriodStatusBar";
+import {
+  periodStateFromRow,
+  periodActions,
+  isPeriodLockedError,
+  PERIOD_LOCKED_MESSAGE,
+  type PeriodStatusRow,
+} from "@/lib/ledger/periodLock";
 import { isReconciled } from "@/lib/reconciliation";
 import { buildRuleSuggestions, BankRule, HistoryRow } from "@/lib/bankRules";
 import BankRulesTab from "@/components/BankRulesTab";
@@ -78,7 +86,7 @@ function TransactionsContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const { selectedCompany } = useCompany();
+  const { selectedCompany, isMaster } = useCompany();
   const activeTab: "transacoes" | "regras" = searchParams.get("aba") === "regras" ? "regras" : "transacoes";
 
   function switchTab(tab: "transacoes" | "regras") {
@@ -128,6 +136,8 @@ function TransactionsContent() {
   const [searchTerm, setSearchTerm] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showFinalizeModal, setShowFinalizeModal] = useState(false);
+  // Estado de cada mês do período (finalizado / bloqueado), vindo de reconciliation_status
+  const [periodRows, setPeriodRows] = useState<(PeriodStatusRow & { month_ref: string })[]>([]);
   const [receivables, setReceivables] = useState<any[]>([]);
   const [editDescription, setEditDescription] = useState("");
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -261,10 +271,21 @@ function TransactionsContent() {
       p_company_id: selectedCompany.id,
       p_date: activePeriod.from,
     });
-    const [data, { data: balData, error: balError }] = await Promise.all([transactionsPromise, balancePromise]);
+    // Estado dos meses do período (finalizado / bloqueado)
+    const statusPromise = supabase
+      .from("reconciliation_status")
+      .select("month_ref, status, finalized_at, finalized_by_email, locked_at, locked_by_email, changed_after_finalize_at")
+      .eq("company_id", selectedCompany.id)
+      .in("month_ref", monthsInRange(activePeriod));
+    const [data, { data: balData, error: balError }, { data: statusData }] = await Promise.all([
+      transactionsPromise,
+      balancePromise,
+      statusPromise,
+    ]);
     // Uma busca mais nova (outro mês/período) já começou: descarta esta resposta
     if (!latestFetch.current.isLatest(requestId)) return;
     setTransactions(data || []);
+    setPeriodRows((statusData as (PeriodStatusRow & { month_ref: string })[]) || []);
     setOpenings(
       data && !balError && balData
         ? Object.fromEntries(
@@ -545,6 +566,50 @@ function TransactionsContent() {
   const allReconciled =
     transactions.length > 0 && transactions.every((t) => t.is_reconciled || t.is_internal_transfer);
 
+  // Bloqueio de período (a trava de verdade é no banco; aqui só a tela)
+  const lockedMonths = useMemo(
+    () => new Set(periodRows.filter((r) => r.locked_at).map((r) => r.month_ref)),
+    [periodRows]
+  );
+  const isRowEditable = (trx: { month_ref: string }) => !lockedMonths.has(trx.month_ref);
+  const periodState = useMemo(
+    () => periodStateFromRow(isPeriodMode ? null : periodRows.find((r) => r.month_ref === selectedMonth) ?? null),
+    [periodRows, isPeriodMode, selectedMonth]
+  );
+  const periodButtons = periodActions(periodState, { isMaster, allReconciled, isPeriodMode });
+
+  // Confere a resposta de uma escrita. Se o banco recusou, avisa e recarrega
+  // (desfaz a mudança otimista). Devolve true quando falhou.
+  function writeFailed(error: { message?: string } | null | undefined): boolean {
+    if (!error) return false;
+    alert(isPeriodLockedError(error) ? PERIOD_LOCKED_MESSAGE : `Não foi possível salvar: ${error.message ?? "tente novamente."}`);
+    fetchTransactions();
+    return true;
+  }
+
+  // Ações que mexem em outra tabela antes da transação: conferir o bloqueio antes de começar
+  function blockedBeforeStart(trx: { month_ref: string } | undefined): boolean {
+    if (trx && !isRowEditable(trx)) {
+      alert(PERIOD_LOCKED_MESSAGE);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleLockPeriod() {
+    if (!selectedCompany) return;
+    const { error } = await supabase.rpc("lock_period", { p_company_id: selectedCompany.id, p_month_ref: selectedMonth });
+    if (error) alert(`Não foi possível bloquear: ${error.message}`);
+    await fetchTransactions();
+  }
+
+  async function handleUnlockPeriod() {
+    if (!selectedCompany) return;
+    const { error } = await supabase.rpc("unlock_period", { p_company_id: selectedCompany.id, p_month_ref: selectedMonth });
+    if (error) alert(`Não foi possível desbloquear: ${error.message}`);
+    await fetchTransactions();
+  }
+
   function getCategoriesByType(type: "income" | "expense"): Category[] {
     return categories.filter((c) => c.type === type && c.parent_id === null);
   }
@@ -577,13 +642,14 @@ function TransactionsContent() {
       })
     );
 
-    await supabase
+    const { error } = await supabase
       .from("transactions")
       .update({
         category_id: sugg.categoryId,
         cost_center: sugg.costCenter || null,
       })
       .eq("id", trxId);
+    writeFailed(error);
   }
 
   // Ação: Aplicar sugestões selecionadas em lote
@@ -615,7 +681,7 @@ function TransactionsContent() {
       );
 
       // Persiste no Supabase
-      await Promise.all(
+      const results = await Promise.all(
         updates.map((u) =>
           supabase
             .from("transactions")
@@ -626,6 +692,7 @@ function TransactionsContent() {
             .eq("id", u.id)
         )
       );
+      if (writeFailed(results.find((r) => r.error)?.error)) return;
 
       setShowReviewModal(false);
     } catch (err) {
@@ -668,14 +735,16 @@ function TransactionsContent() {
       updatePayload.cost_center = costCenterToSet;
     }
 
-    await supabase.from("transactions").update(updatePayload).eq("id", transactionId);
+    const { error } = await supabase.from("transactions").update(updatePayload).eq("id", transactionId);
+    writeFailed(error);
   }
 
   async function handleCostCenterChange(transactionId: string, costCenter: string | null) {
     setTransactions((prev) =>
       prev.map((t) => (t.id === transactionId ? { ...t, cost_center: costCenter } : t))
     );
-    await supabase.from("transactions").update({ cost_center: costCenter }).eq("id", transactionId);
+    const { error } = await supabase.from("transactions").update({ cost_center: costCenter }).eq("id", transactionId);
+    writeFailed(error);
   }
 
   async function handleToggleTransfer(transactionId: string, isTransfer: boolean) {
@@ -693,7 +762,7 @@ function TransactionsContent() {
       })
     );
 
-    await supabase
+    const { error } = await supabase
       .from("transactions")
       .update({
         is_internal_transfer: isTransfer,
@@ -701,6 +770,7 @@ function TransactionsContent() {
         cost_center: isTransfer ? null : undefined,
       })
       .eq("id", transactionId);
+    writeFailed(error);
   }
 
   async function handleLinkReceivable(transactionId: string, receivableId: string) {
@@ -708,6 +778,7 @@ function TransactionsContent() {
     const trx = transactions.find((t) => t.id === transactionId);
     const rec = allReceivables.find((r) => r.id === receivableId);
     if (!trx || !rec) return;
+    if (blockedBeforeStart(trx)) return;
 
     const trxVal = Math.abs(Number(trx.amount));
     const isFullyPaid = trxVal >= Number(rec.amount);
@@ -740,6 +811,7 @@ function TransactionsContent() {
       .eq("id", transactionId);
 
     if (trxErr) console.error("Erro ao atualizar transação:", trxErr);
+    if (writeFailed(trxErr)) return;
 
     setTransactions((prev) =>
       prev.map((t) => {
@@ -767,6 +839,7 @@ function TransactionsContent() {
   async function handleUnlinkReceivable(transactionId: string) {
     const trx = transactions.find((t) => t.id === transactionId);
     if (!trx || !trx.receivable_id) return;
+    if (blockedBeforeStart(trx)) return;
 
     const rec = allReceivables.find((r) => r.id === trx.receivable_id);
     if (rec) {
@@ -795,10 +868,11 @@ function TransactionsContent() {
       );
     }
 
-    await supabase
+    const { error: trxErr } = await supabase
       .from("transactions")
       .update({ receivable_id: null })
       .eq("id", transactionId);
+    if (writeFailed(trxErr)) return;
 
     setTransactions((prev) =>
       prev.map((t) => (t.id === transactionId ? { ...t, receivable_id: null } : t))
@@ -841,6 +915,7 @@ function TransactionsContent() {
     mode: "exact" | "keep_open" | "discount" | "interest"
   ) {
     const { trx, payable: pay } = link;
+    if (blockedBeforeStart(trx)) return;
     setLinkingBusy(true);
     try {
       // 1. Troca a baixa em espécie pela bancária
@@ -898,7 +973,7 @@ function TransactionsContent() {
       setLinkingPayableTrx(null);
     } catch (err: any) {
       console.error("Erro ao vincular conta a pagar:", err);
-      alert(`Erro ao vincular: ${err.message || "tente novamente."}`);
+      alert(isPeriodLockedError(err) ? PERIOD_LOCKED_MESSAGE : `Erro ao vincular: ${err.message || "tente novamente."}`);
     } finally {
       setLinkingBusy(false);
       await loadPayablesData();
@@ -921,7 +996,7 @@ function TransactionsContent() {
       .eq("id", transactionId);
 
     if (error) {
-      alert(`Erro ao desvincular: ${error.message}`);
+      alert(isPeriodLockedError(error) ? PERIOD_LOCKED_MESSAGE : `Erro ao desvincular: ${error.message}`);
       return;
     }
 
@@ -946,17 +1021,19 @@ function TransactionsContent() {
     setTransactions((prev) =>
       prev.map((t) => (t.id === transactionId ? { ...t, description: editDescription.trim() } : t))
     );
-    await supabase
+    const { error } = await supabase
       .from("transactions")
       .update({ description: editDescription.trim() })
       .eq("id", transactionId);
     setEditingId(null);
+    writeFailed(error);
   }
 
   async function handleDeleteTransaction(transactionId: string) {
     setDeleteConfirmId(null);
     setTransactions((prev) => prev.filter((t) => t.id !== transactionId));
-    await supabase.from("transactions").delete().eq("id", transactionId);
+    const { error } = await supabase.from("transactions").delete().eq("id", transactionId);
+    writeFailed(error);
   }
 
   function handleExportReconciled() {
@@ -1177,6 +1254,17 @@ function TransactionsContent() {
           />
         ) : (
         <>
+        {/* Mês bloqueado: a faixa vai para o topo */}
+        {!isPeriodMode && periodState.kind === "locked" && (
+          <PeriodStatusBar
+            state={periodState}
+            actions={periodButtons}
+            onFinalize={() => setShowFinalizeModal(true)}
+            onLock={handleLockPeriod}
+            onUnlock={handleUnlockPeriod}
+          />
+        )}
+
         {/* Saldo do período por conta (para conferir com o extrato) */}
         {!loading && selectedCompany && (
           <PeriodBalanceCards
@@ -1360,16 +1448,14 @@ function TransactionsContent() {
           )}
         </div>
 
-        {allReconciled && !isPeriodMode && (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <p className="text-sm text-green-700 font-medium">✅ Todas as transações foram conciliadas!</p>
-            <button
-              onClick={() => setShowFinalizeModal(true)}
-              className="px-4 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors text-sm whitespace-nowrap"
-            >
-              Finalizar conciliação
-            </button>
-          </div>
+        {!isPeriodMode && periodState.kind !== "locked" && (
+          <PeriodStatusBar
+            state={periodState}
+            actions={periodButtons}
+            onFinalize={() => setShowFinalizeModal(true)}
+            onLock={handleLockPeriod}
+            onUnlock={handleUnlockPeriod}
+          />
         )}
 
         {loading && (
@@ -1421,6 +1507,7 @@ function TransactionsContent() {
                     const subIsSelected = isSubcategory(trx.category_id);
                     const subs = parentId ? getSubcategories(parentId) : [];
                     const suggestion = suggestionsMap.get(trx.id);
+                    const locked = !isRowEditable(trx);
                     // Lista do mais novo para o mais antigo: o saldo do fim do dia vai no topo do grupo do dia
                     const dayEndBalance =
                       dailyBalanceAccountId &&
@@ -1449,7 +1536,8 @@ function TransactionsContent() {
                         <td className="py-2 px-2 md:px-3 text-center whitespace-nowrap relative">
                           <button
                             onClick={() => setTransferMenuId(transferMenuId === trx.id ? null : trx.id)}
-                            className="inline-flex items-center justify-center w-6 h-6 rounded-full hover:opacity-80"
+                            disabled={locked}
+                            className="inline-flex items-center justify-center w-6 h-6 rounded-full hover:opacity-80 disabled:cursor-not-allowed"
                             style={{
                               backgroundColor: trx.is_internal_transfer ? "#9ca3af" : trx.amount >= 0 ? "#22c55e" : "#ef4444",
                             }}
@@ -1539,6 +1627,7 @@ function TransactionsContent() {
                               <span
                                 className="cursor-text hover:bg-gray-100 px-1 py-0.5 rounded"
                                 onClick={() => {
+                                  if (locked) return;
                                   setEditingId(trx.id);
                                   setEditDescription(trx.description);
                                 }}
@@ -1561,6 +1650,7 @@ function TransactionsContent() {
                                   return (
                                     <button
                                       onClick={() => handleUnlinkReceivable(trx.id)}
+                                      disabled={locked}
                                       className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 hover:bg-indigo-200 flex items-center gap-1 whitespace-nowrap font-bold shadow-2xs"
                                       title="Clique para desvincular deste recebível"
                                     >
@@ -1570,7 +1660,7 @@ function TransactionsContent() {
                                   );
                                 }
 
-                                if (trx.amount > 0 && !trx.is_internal_transfer) {
+                                if (trx.amount > 0 && !trx.is_internal_transfer && !locked) {
                                   return (
                                     <div className="flex items-center gap-1">
                                       {trx.receivable_id && !linkedRec && (
@@ -1615,6 +1705,7 @@ function TransactionsContent() {
                                     <div className="inline-flex items-center gap-1 flex-wrap">
                                       <button
                                         onClick={() => handleUnlinkPayable(trx.id)}
+                                        disabled={locked}
                                         className="text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 hover:bg-rose-200 flex items-center gap-1 whitespace-nowrap font-bold shadow-2xs"
                                         title="Clique para desvincular desta conta a pagar"
                                       >
@@ -1630,7 +1721,7 @@ function TransactionsContent() {
                                   );
                                 }
 
-                                if (trx.amount < 0 && !trx.is_internal_transfer) {
+                                if (trx.amount < 0 && !trx.is_internal_transfer && !locked) {
                                   return (
                                     <div className="flex items-center gap-1">
                                       {trx.payable_id && !linkedPay && (
@@ -1669,7 +1760,7 @@ function TransactionsContent() {
                           <select
                             value={parentId || ""}
                             onChange={(e) => handleCategoryChange(trx.id, e.target.value || null)}
-                            disabled={trx.is_internal_transfer}
+                            disabled={trx.is_internal_transfer || locked}
                             className={`text-xs px-2 py-1 border rounded focus:outline-none focus:ring-1 focus:ring-primary bg-white max-w-[140px] ${
                               suggestion && !trx.category_id && !trx.is_internal_transfer
                                 ? "border-blue-300 bg-blue-50/30"
@@ -1685,7 +1776,7 @@ function TransactionsContent() {
                           </select>
 
                           {/* Sugestão de Categoria */}
-                          {suggestion && !trx.category_id && !trx.is_internal_transfer && (
+                          {suggestion && !trx.category_id && !trx.is_internal_transfer && !locked && (
                             <span
                               className="text-[10px] text-blue-700 font-semibold block truncate mt-0.5 cursor-pointer hover:underline"
                               title={`Sugerido: ${suggestion.categoryName} (${suggestion.reason})`}
@@ -1700,7 +1791,7 @@ function TransactionsContent() {
                             <select
                               value={subIsSelected ? trx.category_id ?? "" : ""}
                               onChange={(e) => handleCategoryChange(trx.id, e.target.value || null)}
-                              disabled={trx.is_internal_transfer}
+                              disabled={trx.is_internal_transfer || locked}
                               className={`text-xs px-2 py-1 border rounded focus:outline-none focus:ring-1 focus:ring-primary bg-white max-w-[120px] ${
                                 suggestion && !trx.category_id && !trx.is_internal_transfer && suggestion.subcategoryName
                                   ? "border-blue-300 bg-blue-50/30"
@@ -1732,7 +1823,7 @@ function TransactionsContent() {
                           <select
                             value={trx.cost_center || ""}
                             onChange={(e) => handleCostCenterChange(trx.id, e.target.value || null)}
-                            disabled={trx.is_internal_transfer}
+                            disabled={trx.is_internal_transfer || locked}
                             className={`text-xs px-2 py-1 border rounded focus:outline-none focus:ring-1 focus:ring-primary bg-white max-w-[110px] ${
                               suggestion && !trx.cost_center && suggestion.costCenter && !trx.is_internal_transfer
                                 ? "border-blue-300 bg-blue-50/30"
@@ -1768,7 +1859,7 @@ function TransactionsContent() {
                             </span>
 
                             {/* Botão para Aprovar Tudo de uma vez nesta linha */}
-                            {suggestion && !trx.is_reconciled && !trx.is_internal_transfer && (
+                            {suggestion && !trx.is_reconciled && !trx.is_internal_transfer && !locked && (
                               <button
                                 type="button"
                                 onClick={() => handleAcceptSingleSuggestion(trx.id)}
@@ -1785,6 +1876,9 @@ function TransactionsContent() {
                           {getAccountName(trx.bank_account_id)}
                         </td>
                         <td className="py-2 px-2 md:px-3 relative">
+                          {locked ? (
+                            <span className="text-sm p-1" title="Mês bloqueado pela Oeco">🔒</span>
+                          ) : (
                           <button
                             onClick={() => setOpenMenuId(openMenuId === trx.id ? null : trx.id)}
                             className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100"
@@ -1792,7 +1886,8 @@ function TransactionsContent() {
                           >
                             ⋮
                           </button>
-                          {openMenuId === trx.id && (
+                          )}
+                          {openMenuId === trx.id && !locked && (
                             <>
                               <div className="fixed inset-0 z-10" onClick={() => setOpenMenuId(null)} />
                               <div className={`absolute right-0 ${dropdownPos} z-20 bg-white border border-gray-200 rounded-lg shadow-lg py-1 min-w-[160px]`}>
