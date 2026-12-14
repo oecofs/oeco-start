@@ -82,6 +82,7 @@ export default function CustomersManager({ onUpdated }: { onUpdated?: () => void
         supabase
           .from("categories")
           .select("id, name, parent_id")
+          .eq("company_id", selectedCompany.id)
           .eq("type", "income")
           .order("sort_order", { ascending: true }),
         supabase
