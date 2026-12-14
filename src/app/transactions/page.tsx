@@ -1065,22 +1065,23 @@ function TransactionsContent() {
         </div>
 
         {/* Abas: Transações / Regras */}
-        <div className="flex gap-1 border-b border-gray-200">
+        <div className="flex items-center gap-2 border-b border-gray-200 pb-2">
           {([
-            ["transacoes", "Transações"],
-            ["regras", "Regras"],
-          ] as const).map(([tab, label]) => (
+            ["transacoes", "💳", "Transações"],
+            ["regras", "⚙️", "Regras"],
+          ] as const).map(([tab, icon, label]) => (
             <button
               key={tab}
               type="button"
               onClick={() => switchTab(tab)}
-              className={`px-4 py-2.5 min-h-[44px] text-sm font-semibold border-b-2 -mb-px transition-colors ${
+              className={`px-4 py-2 min-h-[44px] sm:min-h-0 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
                 activeTab === tab
-                  ? "border-primary text-primary"
-                  : "border-transparent text-gray-500 hover:text-gray-700"
+                  ? "bg-primary text-white shadow-sm"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
-              {label}
+              <span>{icon}</span>
+              <span>{label}</span>
             </button>
           ))}
         </div>
