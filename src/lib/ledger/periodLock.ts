@@ -56,3 +56,8 @@ export function periodActions(
 export function isPeriodLockedError(err: { message?: string } | null | undefined): boolean {
   return !!err?.message?.includes("PERIODO_BLOQUEADO");
 }
+
+// Filtro único do registro do mês: sempre empresa + mês (o master vê várias empresas).
+export function finalizeLookup(companyId: string, monthRef: string): { company_id: string; month_ref: string } {
+  return { company_id: companyId, month_ref: monthRef };
+}

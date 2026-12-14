@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
 import { getWhiteLabelConfig } from "@/lib/whitelabel";
 import { computeAndSaveMonthlyClosures } from "@/lib/ledger/closures";
+import { finalizeLookup, isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 
 type Transaction = {
   id: string;
@@ -143,6 +144,17 @@ export default function FinalizeReconciliationModal({
   async function handleFinalize() {
     setStep("sending");
     setErrorMsg("");
+
+    if (!selectedCompany?.id) {
+      setErrorMsg("Selecione uma empresa antes de finalizar.");
+      setStep("error");
+      return;
+    }
+    const lookup = finalizeLookup(selectedCompany.id, monthRef);
+    const failWith = (error: { message?: string } | null, fallback: string) => {
+      setErrorMsg(isPeriodLockedError(error) ? PERIOD_LOCKED_MESSAGE : `${fallback} ${error?.message ?? ""}`.trim());
+      setStep("error");
+    };
 
     try {
       // 1. Buscar nome da empresa
@@ -284,12 +296,15 @@ export default function FinalizeReconciliationModal({
       };
 
       // Verificar se o mês já foi enviado
-      const { data: existingRecon } = await supabase
+      const { data: existingRecon, error: existingError } = await supabase
         .from("reconciliation_status")
         .select("id, status")
-        .eq("month_ref", monthRef)
-        .limit(1)
-        .single();
+        .match(lookup)
+        .maybeSingle();
+      if (existingError) {
+        failWith(existingError, "Não foi possível ler o estado do mês.");
+        return;
+      }
 
       if (existingRecon && existingRecon.status === "sent_to_cfo") {
         const confirmReopen = confirm(
@@ -300,10 +315,14 @@ export default function FinalizeReconciliationModal({
           return;
         }
         // Reabrir: mudar status para in_progress
-        await supabase
+        const { error: reopenError } = await supabase
           .from("reconciliation_status")
           .update({ status: "in_progress" })
-          .eq("id", existingRecon.id);
+          .match(lookup);
+        if (reopenError) {
+          failWith(reopenError, "Não foi possível reabrir o mês.");
+          return;
+        }
       }
   
       // 5. Enviar webhook
@@ -332,27 +351,31 @@ export default function FinalizeReconciliationModal({
       }
 
       // 6. Atualizar/criar reconciliation_status como sent_to_cfo
-      if (existingRecon) {
-        await supabase
-          .from("reconciliation_status")
-          .update({
+      const { error: statusError } = existingRecon
+        ? await supabase
+            .from("reconciliation_status")
+            .update({
+              status: "sent_to_cfo",
+              finalized_at: new Date().toISOString(),
+              sent_at: new Date().toISOString(),
+            })
+            .match(lookup)
+        : await supabase.from("reconciliation_status").insert({
+            ...lookup,
             status: "sent_to_cfo",
             finalized_at: new Date().toISOString(),
             sent_at: new Date().toISOString(),
-          })
-          .eq("id", existingRecon.id);
-      } else {
-        await supabase.from("reconciliation_status").insert({
-          month_ref: monthRef,
-          status: "sent_to_cfo",
-          finalized_at: new Date().toISOString(),
-          sent_at: new Date().toISOString(),
-        });
+          });
+      if (statusError) {
+        failWith(statusError, "Não foi possível gravar a finalização do mês.");
+        return;
       }
 
       // 6.1 Salva/atualiza fechamento contábil mensal das contas bancárias (Ledger Pattern)
-      if (selectedCompany?.id) {
-        await computeAndSaveMonthlyClosures(supabase, selectedCompany.id, monthRef);
+      const closures = await computeAndSaveMonthlyClosures(supabase, selectedCompany.id, monthRef);
+      if (!closures.success) {
+        failWith({ message: closures.error }, "O mês foi finalizado, mas os saldos de fechamento não foram salvos.");
+        return;
       }
 
       // 7. Gerar recebíveis recorrentes do próximo mês

@@ -3,6 +3,7 @@ import {
   periodStateFromRow,
   periodActions,
   isPeriodLockedError,
+  finalizeLookup,
   PERIOD_LOCKED_MESSAGE,
   RECORD_LOCKED_MESSAGE,
   type PeriodStatusRow,
@@ -95,5 +96,11 @@ describe("mensagens", () => {
   it("textos exatos", () => {
     expect(PERIOD_LOCKED_MESSAGE).toBe("Este mês está bloqueado pela Oeco. Peça ao master para desbloquear.");
     expect(RECORD_LOCKED_MESSAGE).toBe("Este cadastro é usado num mês bloqueado pela Oeco. Peça ao master para desbloquear.");
+  });
+});
+
+describe("finalizeLookup", () => {
+  it("finalizeLookup filtra por empresa", () => {
+    expect(finalizeLookup("c1", "2026-07")).toEqual({ company_id: "c1", month_ref: "2026-07" });
   });
 });
