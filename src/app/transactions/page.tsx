@@ -3,17 +3,15 @@
 export const dynamic = "force-dynamic";
 
 import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
 import FinalizeReconciliationModal from "@/components/FinalizeReconciliationModal";
-import {
-  generateBulkSuggestions,
-  HistoricalTransaction,
-  SuggestionResult,
-} from "@/lib/categorizer";
+import { isReconciled } from "@/lib/reconciliation";
+import { buildRuleSuggestions, BankRule, HistoryRow } from "@/lib/bankRules";
+import BankRulesTab from "@/components/BankRulesTab";
 import {
   PayablePayment,
   computePayableBalance,
@@ -67,7 +65,18 @@ type PayableMin = {
 function TransactionsContent() {
   const supabase = createClient();
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const { selectedCompany } = useCompany();
+  const activeTab: "transacoes" | "regras" = searchParams.get("aba") === "regras" ? "regras" : "transacoes";
+
+  function switchTab(tab: "transacoes" | "regras") {
+    const params = new URLSearchParams(searchParams.toString());
+    if (tab === "regras") params.set("aba", "regras");
+    else params.delete("aba");
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
 
   // Mês inicial vindo da URL ou atual
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -78,7 +87,8 @@ function TransactionsContent() {
   });
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [historicalTransactions, setHistoricalTransactions] = useState<HistoricalTransaction[]>([]);
+  const [historicalTransactions, setHistoricalTransactions] = useState<HistoryRow[]>([]);
+  const [rules, setRules] = useState<BankRule[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [costCenters, setCostCenters] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -186,6 +196,7 @@ function TransactionsContent() {
     if (!selectedCompany) {
       setTransactions([]);
       setHistoricalTransactions([]);
+      setRules([]);
       setReceivables([]);
       setAllReceivables([]);
       setLoading(false);
@@ -202,14 +213,17 @@ function TransactionsContent() {
       .order("date", { ascending: false });
     setTransactions(data || []);
 
-    // 2. Histórico de transações categorizadas da empresa para alimentar o motor de IA/sugestões
+    // 2. Histórico de transações conciliadas da empresa (base para sugerir novas regras)
     const { data: histData } = await supabase
       .from("transactions")
-      .select("id, description, amount, category_id, cost_center, is_reconciled")
+      .select("id, description, amount, category_id, cost_center, is_reconciled, is_internal_transfer")
       .eq("company_id", selectedCompany.id)
-      .not("category_id", "is", null)
-      .limit(600);
+      .eq("is_reconciled", true)
+      .order("date", { ascending: false })
+      .limit(2000);
     setHistoricalTransactions(histData || []);
+
+    await fetchRules();
 
     const { data: recData } = await supabase
       .from("receivables")
@@ -239,6 +253,13 @@ function TransactionsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase, selectedMonth, selectedCompany]);
 
+  // Regras de conciliação da empresa (todas, inclusive pausadas e ignoradas)
+  async function fetchRules() {
+    if (!selectedCompany) return;
+    const { data } = await supabase.from("bank_rules").select("*").eq("company_id", selectedCompany.id);
+    setRules((data as BankRule[]) || []);
+  }
+
   // Contas a pagar da empresa + baixas (espécie / desconto / juros)
   async function loadPayablesData() {
     if (!selectedCompany) return;
@@ -267,15 +288,10 @@ function TransactionsContent() {
     fetchTransactions();
   }, [fetchTransactions]);
 
-  // Calcula sugestões inteligentes para as transações não categorizadas
+  // Sugestões de categoria vindas das regras da empresa
   const suggestionsMap = useMemo(() => {
-    return generateBulkSuggestions(
-      transactions,
-      historicalTransactions,
-      categories as any,
-      70
-    );
-  }, [transactions, historicalTransactions, categories]);
+    return buildRuleSuggestions(transactions, rules, categories);
+  }, [transactions, rules, categories]);
 
   // Sincroniza os IDs selecionados quando abrir o modal de revisão
   useEffect(() => {
@@ -478,16 +494,11 @@ function TransactionsContent() {
 
     // Atualização otimista
     setTransactions((prev) =>
-      prev.map((t) =>
-        t.id === trxId
-          ? {
-              ...t,
-              category_id: sugg.categoryId,
-              cost_center: sugg.costCenter || t.cost_center,
-              is_reconciled: true,
-            }
-          : t
-      )
+      prev.map((t) => {
+        if (t.id !== trxId) return t;
+        const next = { ...t, category_id: sugg.categoryId, cost_center: sugg.costCenter || null };
+        return { ...next, is_reconciled: isReconciled(next, categories) };
+      })
     );
 
     await supabase
@@ -495,7 +506,6 @@ function TransactionsContent() {
       .update({
         category_id: sugg.categoryId,
         cost_center: sugg.costCenter || null,
-        is_reconciled: true,
       })
       .eq("id", trxId);
   }
@@ -514,16 +524,17 @@ function TransactionsContent() {
             id,
             category_id: sugg.categoryId,
             cost_center: sugg.costCenter || null,
-            is_reconciled: true,
           };
         })
-        .filter(Boolean) as Array<{ id: string; category_id: string; cost_center: string | null; is_reconciled: boolean }>;
+        .filter(Boolean) as Array<{ id: string; category_id: string; cost_center: string | null }>;
 
       // Atualização otimista
       setTransactions((prev) =>
         prev.map((t) => {
           const upd = updates.find((u) => u.id === t.id);
-          return upd ? { ...t, ...upd } : t;
+          if (!upd) return t;
+          const next = { ...t, ...upd };
+          return { ...next, is_reconciled: isReconciled(next, categories) };
         })
       );
 
@@ -535,7 +546,6 @@ function TransactionsContent() {
             .update({
               category_id: u.category_id,
               cost_center: u.cost_center,
-              is_reconciled: true,
             })
             .eq("id", u.id)
         )
@@ -561,12 +571,12 @@ function TransactionsContent() {
     setTransactions((prev) =>
       prev.map((t) => {
         if (t.id === transactionId) {
-          return {
+          const next = {
             ...t,
             category_id: categoryId,
             cost_center: costCenterToSet !== undefined ? costCenterToSet : t.cost_center,
-            is_reconciled: categoryId !== null,
           };
+          return { ...next, is_reconciled: isReconciled(next, categories) };
         }
         return t;
       })
@@ -574,11 +584,9 @@ function TransactionsContent() {
 
     const updatePayload: {
       category_id: string | null;
-      is_reconciled: boolean;
       cost_center?: string | null;
     } = {
       category_id: categoryId,
-      is_reconciled: categoryId !== null,
     };
     if (costCenterToSet !== undefined) {
       updatePayload.cost_center = costCenterToSet;
@@ -597,17 +605,16 @@ function TransactionsContent() {
   async function handleToggleTransfer(transactionId: string, isTransfer: boolean) {
     setTransferMenuId(null);
     setTransactions((prev) =>
-      prev.map((t) =>
-        t.id === transactionId
-          ? {
-              ...t,
-              is_internal_transfer: isTransfer,
-              category_id: isTransfer ? null : t.category_id,
-              cost_center: isTransfer ? null : t.cost_center,
-              is_reconciled: false,
-            }
-          : t
-      )
+      prev.map((t) => {
+        if (t.id !== transactionId) return t;
+        const next = {
+          ...t,
+          is_internal_transfer: isTransfer,
+          category_id: isTransfer ? null : t.category_id,
+          cost_center: isTransfer ? null : t.cost_center,
+        };
+        return { ...next, is_reconciled: isReconciled(next, categories) };
+      })
     );
 
     await supabase
@@ -616,7 +623,6 @@ function TransactionsContent() {
         is_internal_transfer: isTransfer,
         category_id: isTransfer ? null : undefined,
         cost_center: isTransfer ? null : undefined,
-        is_reconciled: false,
       })
       .eq("id", transactionId);
   }
@@ -647,7 +653,6 @@ function TransactionsContent() {
     // 2. Atualiza a transação bancária
     const updateData: any = {
       receivable_id: receivableId,
-      is_reconciled: true,
     };
     if (rec.category_id) {
       updateData.category_id = rec.category_id;
@@ -661,7 +666,11 @@ function TransactionsContent() {
     if (trxErr) console.error("Erro ao atualizar transação:", trxErr);
 
     setTransactions((prev) =>
-      prev.map((t) => (t.id === transactionId ? { ...t, ...updateData } : t))
+      prev.map((t) => {
+        if (t.id !== transactionId) return t;
+        const next = { ...t, ...updateData };
+        return { ...next, is_reconciled: isReconciled(next, categories) };
+      })
     );
 
     setAllReceivables((prev) =>
@@ -771,7 +780,6 @@ function TransactionsContent() {
       // 2. Vincula a transação
       const updateData: any = {
         payable_id: pay.id,
-        is_reconciled: true,
       };
       if (pay.category_id) updateData.category_id = pay.category_id;
       if (pay.cost_center) updateData.cost_center = pay.cost_center;
@@ -787,7 +795,13 @@ function TransactionsContent() {
         .eq("id", trx.id);
       if (trxErr) throw trxErr;
 
-      setTransactions((prev) => prev.map((t) => (t.id === trx.id ? { ...t, ...updateData } : t)));
+      setTransactions((prev) =>
+        prev.map((t) => {
+          if (t.id !== trx.id) return t;
+          const next = { ...t, ...updateData };
+          return { ...next, is_reconciled: isReconciled(next, categories) };
+        })
+      );
 
       // 3. Ajuste da diferença, preso à transação (sai junto se desvincular)
       const adjust = Math.abs(link.diff);
@@ -1050,6 +1064,39 @@ function TransactionsContent() {
           </div>
         </div>
 
+        {/* Abas: Transações / Regras */}
+        <div className="flex gap-1 border-b border-gray-200">
+          {([
+            ["transacoes", "Transações"],
+            ["regras", "Regras"],
+          ] as const).map(([tab, label]) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => switchTab(tab)}
+              className={`px-4 py-2.5 min-h-[44px] text-sm font-semibold border-b-2 -mb-px transition-colors ${
+                activeTab === tab
+                  ? "border-primary text-primary"
+                  : "border-transparent text-gray-500 hover:text-gray-700"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab === "regras" && selectedCompany ? (
+          <BankRulesTab
+            companyId={selectedCompany.id}
+            rules={rules}
+            categories={categories}
+            costCenters={costCenters}
+            history={historicalTransactions}
+            pendingTransactions={transactions.filter((t) => !t.is_reconciled && !t.is_internal_transfer)}
+            onChanged={fetchRules}
+          />
+        ) : (
+        <>
         {/* Banner de Filtro de Recebível Vinculado (vindo de Contratos) */}
         {filterReceivableId && (
           <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-indigo-900 font-semibold shadow-xs">
@@ -1084,7 +1131,7 @@ function TransactionsContent() {
                   </span>
                 </h3>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  Categorias e centros de custo identificados automaticamente com base no histórico anterior.
+                  Categorias e centros de custo sugeridos pelas suas regras.
                 </p>
               </div>
             </div>
@@ -1658,6 +1705,8 @@ function TransactionsContent() {
               </table>
             </div>
           </div>
+        )}
+        </>
         )}
 
         {/* ========================================================================= */}
