@@ -12,6 +12,7 @@ import {
 import { InventoryItem } from "@/types/inventory";
 import { copyServiceMaterialsToOrderItem, consumeOrderMaterials } from "@/lib/beauty/materials";
 import { paymentLabel, resolveCommissionPct } from "@/lib/beauty/commission";
+import { orderItemsChanged } from "@/lib/beauty/orderItemsChanged";
 
 interface ComandaDetailsModalProps {
   isOpen: boolean;
@@ -498,6 +499,37 @@ export default function ComandaDetailsModal({
     setFeedback(null);
 
     try {
+      // Confere no banco se a comanda mudou desde que a tela foi aberta
+      // (o profissional pode lançar ou remover serviço dele a qualquer momento)
+      const { data: freshOrder, error: freshOrderErr } = await supabase
+        .from("beauty_orders")
+        .select("status")
+        .eq("id", safeOrder.id)
+        .single();
+      if (freshOrderErr) throw freshOrderErr;
+      if (freshOrder.status !== "open") {
+        setFeedback({ type: "error", text: "Esta comanda não está mais aberta. Feche esta janela e confira a lista." });
+        onOrderUpdated();
+        return;
+      }
+
+      const { data: freshItems, error: freshItemsErr } = await supabase
+        .from("beauty_order_items")
+        .select(`
+          *,
+          professional:beauty_professionals(*),
+          service:beauty_services(*),
+          materials:beauty_order_item_materials(*)
+        `)
+        .eq("order_id", safeOrder.id)
+        .order("created_at", { ascending: true });
+      if (freshItemsErr) throw freshItemsErr;
+      if (orderItemsChanged(items, freshItems || [])) {
+        setItems(freshItems || []);
+        setFeedback({ type: "error", text: "A comanda mudou enquanto você fechava. Confira os itens e feche de novo." });
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const todayStr = nowIso.split("T")[0];
       const monthRefStr = todayStr.slice(0, 7);

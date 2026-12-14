@@ -22,7 +22,7 @@ export function confirmDestination(type: string): string {
   return "/dashboard";
 }
 
-const ROLES = ["master", "admin", "operator", "viewer"];
+const ROLES = ["master", "admin", "operator", "viewer", "professional"];
 
 // Quem convida só pode dar papéis conhecidos; "master" só quem já é master.
 export function canGrantRole(role: unknown, inviterIsMaster: boolean): boolean {

@@ -289,7 +289,7 @@ export function todayLocal(): string {
 
 const RPC_ERRORS: Record<string, string> = {
   SEM_ACESSO_EMPRESA: "Você não tem acesso a esta empresa.",
-  PERIODO_INVALIDO: "O fim do período não pode ser antes do início.",
+  PERIODO_INVALIDO: "O fim não pode ser antes do início.",
   PROFISSIONAL_NAO_ENCONTRADO: "Profissional não encontrado.",
   NENHUM_ITEM_SELECIONADO: "Não há serviços pendentes para acertar neste período.",
   ITENS_DUPLICADOS: "Há serviços repetidos no acerto. Recarregue a página e tente de novo.",
@@ -302,6 +302,25 @@ const RPC_ERRORS: Record<string, string> = {
   ACERTO_JA_ESTORNADO: "Este acerto já foi estornado.",
   REPASSE_JA_PAGO:
     "O repasse deste acerto já foi pago (total ou parcialmente) em Contas a Pagar. Estorne o pagamento lá antes.",
+  // Área do profissional parceiro (migrations 060 e 062)
+  NAO_E_PROFISSIONAL: "Seu acesso não está ligado a um cadastro de profissional ativo. Fale com o salão.",
+  HORARIO_INDISPONIVEL: "Você já tem outro atendimento nesse horário. Escolha outro horário.",
+  HORARIO_BLOQUEADO: "Esse horário está bloqueado na sua agenda. Escolha outro horário.",
+  HORARIO_OBRIGATORIO: "Informe a data e a hora.",
+  AGENDAMENTO_NAO_ENCONTRADO: "Agendamento não encontrado. Recarregue a página.",
+  AGENDAMENTO_JA_TEM_COMANDA:
+    "Este agendamento já tem comanda aberta, então o serviço e o cliente não podem mudar.",
+  AGENDAMENTO_INVALIDO: "Este agendamento foi cancelado ou marcado como falta, então não dá para abrir comanda.",
+  STATUS_INVALIDO: "Situação inválida para o agendamento.",
+  SERVICO_NAO_ENCONTRADO: "Serviço não encontrado. Escolha outro serviço.",
+  COMANDA_NAO_DISPONIVEL: "Esta comanda não está disponível para você.",
+  ITEM_NAO_ENCONTRADO: "Serviço da comanda não encontrado.",
+  ITEM_JA_ACERTADO: "Este serviço já foi acertado e não pode mais ser removido.",
+  CLIENTE_NAO_ENCONTRADO: "Cliente não encontrado. Busque de novo ou digite nome e telefone.",
+  CLIENTE_OBRIGATORIO: "Informe o nome do cliente.",
+  TELEFONE_OBRIGATORIO: "Informe o telefone do cliente.",
+  TITULO_OBRIGATORIO: "Informe o motivo do bloqueio.",
+  BLOQUEIO_NAO_ENCONTRADO: "Bloqueio não encontrado. Recarregue a página.",
 };
 
 export function translateRpcError(message?: string | null): string {

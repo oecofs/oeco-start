@@ -27,7 +27,6 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
   const [phone, setPhone] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [hasRememberedPhone, setHasRememberedPhone] = useState(false);
-  const [isNewCustomer, setIsNewCustomer] = useState(false);
   // Modo balcão: aberto pela equipe (CRM) já com o cliente preenchido; não grava a memória do navegador
   const [assisted, setAssisted] = useState(false);
   const [smartSuggestion, setSmartSuggestion] = useState<any>(null);
@@ -76,7 +75,6 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
           setPhone(localPhone);
           setCustomerName(localName);
           setHasRememberedPhone(false);
-          if (localName) setIsNewCustomer(true); // mostra o nome já preenchido no 1º passo
         } else if (localPhone) {
           setPhone(localPhone);
           setCustomerName(localName);
@@ -84,9 +82,11 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
         }
 
         // Busca dados públicos do salão
-        const url = localPhone
-          ? `/api/public/schedule/${companyId}?phone=${encodeURIComponent(localPhone)}`
-          : `/api/public/schedule/${companyId}`;
+        // A sugestão do procedimento habitual só vem com telefone E nome iguais ao cadastro
+        const url =
+          localPhone && localName
+            ? `/api/public/schedule/${companyId}?phone=${encodeURIComponent(localPhone)}&name=${encodeURIComponent(localName)}`
+            : `/api/public/schedule/${companyId}`;
 
         const res = await fetch(url);
         const data = await res.json();
@@ -118,13 +118,6 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
           }
           if (qServ && activeServs.some((s: any) => s.id === qServ)) {
             setSelectedServiceId(qServ);
-          }
-        }
-
-        if (data.customer) {
-          setCustomerName(data.customer.name);
-          if (typeof window !== "undefined" && !isAssisted) {
-            localStorage.setItem("oeco_beauty_client_name", data.customer.name);
           }
         }
 
@@ -167,40 +160,24 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
       return;
     }
 
-    // Se já informou o nome (caso seja novo cliente) ou já tem na memória
-    if (isNewCustomer && !customerName.trim()) {
+    if (!customerName.trim()) {
       alert("Por favor, digite seu nome completo.");
       return;
     }
 
+    if (typeof window !== "undefined" && !assisted) {
+      localStorage.setItem("oeco_beauty_client_phone", phone);
+      localStorage.setItem("oeco_beauty_client_name", customerName.trim());
+    }
+
     setLoading(true);
     try {
-      const res = await fetch(`/api/public/schedule/${companyId}?phone=${encodeURIComponent(phone)}`);
+      const res = await fetch(
+        `/api/public/schedule/${companyId}?phone=${encodeURIComponent(phone)}&name=${encodeURIComponent(customerName.trim())}`
+      );
       const data = await res.json();
-
-      if (data.customer) {
-        setCustomerName(data.customer.name);
-        if (typeof window !== "undefined" && !assisted) {
-          localStorage.setItem("oeco_beauty_client_phone", phone);
-          localStorage.setItem("oeco_beauty_client_name", data.customer.name);
-        }
-        if (data.smartSuggestion) {
-          setSmartSuggestion(data.smartSuggestion);
-        }
-        setStep("service");
-      } else {
-        // Cliente ainda não cadastrado no banco: se já digitou o nome, avança
-        if (customerName.trim()) {
-          if (typeof window !== "undefined" && !assisted) {
-            localStorage.setItem("oeco_beauty_client_phone", phone);
-            localStorage.setItem("oeco_beauty_client_name", customerName.trim());
-          }
-          setStep("service");
-        } else {
-          // Solicita o nome
-          setIsNewCustomer(true);
-        }
-      }
+      setSmartSuggestion(data.smartSuggestion || null);
+      setStep("service");
     } catch (err) {
       // Avança mesmo com erro de rede na identificação
       setStep("service");
@@ -227,7 +204,6 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
     setPhone("");
     setCustomerName("");
     setHasRememberedPhone(false);
-    setIsNewCustomer(false);
     setSmartSuggestion(null);
   }
 
@@ -696,30 +672,28 @@ export default function PublicBookingPage({ params }: PublicBookingPageProps) {
                     />
                   </div>
 
-                  {isNewCustomer && (
-                    <div className="animate-in fade-in">
-                      <label className="block text-xs font-bold text-gray-700 mb-1">
-                        Seu Nome Completo *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ex: Matheus Marques"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        className="w-full px-4 py-3 text-sm border border-gray-300 rounded-2xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs font-semibold text-gray-900"
-                      />
-                      <span className="text-[10px] text-gray-400 mt-1 block">
-                        Primeira vez aqui? Guardaremos na memória para suas próximas visitas!
-                      </span>
-                    </div>
-                  )}
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">
+                      Seu Nome Completo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ex: Matheus Marques"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="w-full px-4 py-3 text-sm border border-gray-300 rounded-2xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs font-semibold text-gray-900"
+                    />
+                    <span className="text-[10px] text-gray-400 mt-1 block">
+                      Guardaremos neste aparelho para suas próximas visitas!
+                    </span>
+                  </div>
 
                   <button
                     type="submit"
                     className="w-full py-3.5 bg-primary hover:bg-primary-dark text-white font-bold text-xs rounded-2xl shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
                   >
-                    <span>{isNewCustomer ? "Continuar para Serviços" : "Avançar"}</span>
+                    <span>Continuar para Serviços</span>
                     <span>→</span>
                   </button>
                 </form>

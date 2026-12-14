@@ -7,6 +7,7 @@ import { getWhiteLabelConfig } from "@/lib/whitelabel";
 import CompanySwitcher from "@/components/CompanySwitcher";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
+import { PRO_NAV_ITEMS } from "@/lib/beauty/proRoutes";
 
 const SIDEBAR_STORAGE_KEY = "oeco.sidebar.collapsed";
 
@@ -19,6 +20,11 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
     useCompany();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [needsPasswordSet, setNeedsPasswordSet] = useState(false);
+
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
 
   // Barra lateral do desktop: expandida (ícones + nomes) ou recolhida (só ícones).
   // A escolha fica salva neste navegador.
@@ -85,7 +91,10 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
     setIsMobileMenuOpen(false);
   }, [pathname]);
 
-  const navItems = [
+  // O papel vale por empresa: ao trocar para outra empresa dele, o menu completo volta
+  const isProfessional = selectedCompany?.role === "professional" && !impersonatedUser;
+
+  const fullNavItems = [
     { href: "/dashboard", label: "Dashboard", icon: "📊" },
     ...(isModuleAccessible("transactions")
       ? [{ href: "/transactions", label: "Transações", icon: "📋" }]
@@ -128,6 +137,9 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
       : []),
     { href: "/settings", label: "Configurações", icon: "⚙️" },
   ];
+
+  // Profissional parceiro vê só a própria área
+  const navItems = isProfessional ? PRO_NAV_ITEMS : fullNavItems;
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -268,6 +280,17 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
               })}
             </nav>
 
+            <div className="px-3 pb-3">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex items-center gap-3 px-3.5 py-3 min-h-[44px] rounded-xl text-sm font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+              >
+                <span className="text-xl">🚪</span>
+                <span className="flex-1 text-left">Sair da conta</span>
+              </button>
+            </div>
+
             {/* Rodapé da Gaveta */}
             <div className="p-3.5 border-t border-gray-100 bg-slate-50/80 flex items-center justify-between text-xs text-gray-500">
               <span className="text-[11px]">OECO Sistema Financeiro</span>
@@ -373,6 +396,21 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
             );
           })}
         </nav>
+
+        <div className="p-2 border-t border-gray-100">
+          <button
+            type="button"
+            onClick={handleLogout}
+            title={isCollapsed ? "Sair da conta" : undefined}
+            aria-label="Sair da conta"
+            className={`w-full flex items-center py-2.5 rounded-xl text-sm font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer ${
+              isCollapsed ? "justify-center" : "gap-3 px-5"
+            }`}
+          >
+            <span className="text-lg">🚪</span>
+            {!isCollapsed && <span className="truncate">Sair da conta</span>}
+          </button>
+        </div>
       </aside>
 
       {/* Conteúdo Principal */}
@@ -386,6 +424,21 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
 
       {/* BOTTOM NAVIGATION NO MOBILE: Dashboard • Módulos (abre a gaveta) • Configurações */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center h-16 z-30 print:hidden shadow-lg">
+        {isProfessional ? (
+          PRO_NAV_ITEMS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full transition-all ${
+                isActiveRoute(item.href) ? "text-primary font-bold" : "text-gray-400 hover:text-gray-600"
+              }`}
+            >
+              <span className="text-xl">{item.icon}</span>
+              <span className="text-[10px]">{item.label}</span>
+            </Link>
+          ))
+        ) : (
+          <>
         {/* 1. Dashboard */}
         <Link
           href="/dashboard"
@@ -422,6 +475,8 @@ export default function Navigation({ children }: { children: React.ReactNode }) 
           <span className="text-xl">⚙️</span>
           <span className="text-[10px]">Configurações</span>
         </Link>
+          </>
+        )}
       </nav>
     </div>
   );

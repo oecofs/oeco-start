@@ -9,7 +9,7 @@ export type CompanyMember = {
   id: string;
   user_id: string;
   email: string;
-  role: "master" | "admin" | "operator" | "viewer";
+  role: "master" | "admin" | "operator" | "viewer" | "professional";
   created_at: string;
 };
 
@@ -31,6 +31,12 @@ const ROLE_DEFINITIONS = [
     label: "Visualizador (Leitura)",
     badgeColor: "bg-slate-100 text-slate-700 border-slate-200",
     description: "Apenas visualização e consulta nos módulos autorizados (sem permissão de edição).",
+  },
+  {
+    value: "professional",
+    label: "Profissional parceiro",
+    badgeColor: "bg-pink-100 text-pink-800 border-pink-200",
+    description: "Vê só a própria agenda, comandas e extrato no módulo Salão. Não acessa o resto da empresa.",
   },
   {
     value: "master",
@@ -70,7 +76,11 @@ export default function TeamManager() {
   // Modal de Adicionar / Convidar Membro
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"admin" | "operator" | "viewer">("operator");
+  const [inviteRole, setInviteRole] = useState<"admin" | "operator" | "viewer" | "professional">("operator");
+  // Profissional parceiro: cadastros do salão que ainda não têm acesso ao app
+  const [freePros, setFreePros] = useState<{ id: string; name: string }[]>([]);
+  const [invitePro, setInvitePro] = useState("");
+  const [inviteProPhone, setInviteProPhone] = useState(false);
   const [inviteModules, setInviteModules] = useState<Record<SystemModuleKey, boolean>>({
     transactions: true,
     payables: true,
@@ -179,6 +189,19 @@ export default function TeamManager() {
     } catch (err) {
       console.error("Erro ao buscar permissões modulares:", err);
     }
+  }, [supabase, selectedCompany]);
+
+  // Cadastros ativos do salão que ainda não têm login (para o convite de profissional parceiro)
+  const fetchFreePros = useCallback(async () => {
+    if (!selectedCompany) return;
+    const { data } = await supabase
+      .from("beauty_professionals")
+      .select("id, name")
+      .eq("company_id", selectedCompany.id)
+      .eq("is_active", true)
+      .is("user_id", null)
+      .order("name");
+    setFreePros(data || []);
   }, [supabase, selectedCompany]);
 
   useEffect(() => {
@@ -318,6 +341,15 @@ export default function TeamManager() {
           .eq("user_id", member.user_id);
       }
 
+      // Profissional parceiro: solta o cadastro para poder ser convidado de novo
+      if (member.role === "professional") {
+        await supabase
+          .from("beauty_professionals")
+          .update({ user_id: null, can_view_client_phone: false })
+          .eq("company_id", selectedCompany.id)
+          .eq("user_id", member.user_id);
+      }
+
       setFeedback({ type: "success", message: `Acesso de ${member.email} revogado.` });
       fetchMembers();
     } catch (err: any) {
@@ -325,10 +357,20 @@ export default function TeamManager() {
     }
   }
 
+  function closeInviteModal() {
+    setShowInviteModal(false);
+    setInvitePro("");
+    setInviteProPhone(false);
+  }
+
   // Adicionar / Convidar membro via API segura com pré-seleção de módulos
   async function handleInviteMember(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedCompany || !inviteEmail.trim()) return;
+    if (inviteRole === "professional" && !invitePro) {
+      setFeedback({ type: "error", message: "Escolha o cadastro do profissional." });
+      return;
+    }
 
     setSubmitting(true);
     setFeedback(null);
@@ -343,6 +385,9 @@ export default function TeamManager() {
           companyId: selectedCompany.id,
           email: emailClean,
           role: inviteRole,
+          ...(inviteRole === "professional"
+            ? { professionalId: invitePro, canViewClientPhone: inviteProPhone }
+            : {}),
         }),
       });
 
@@ -353,7 +398,7 @@ export default function TeamManager() {
       }
 
       // Se foi cadastrado e tem userId, salva as permissões dos módulos escolhidos
-      if (resData?.userId) {
+      if (resData?.userId && inviteRole !== "professional") {
         const permInserts = Object.entries(inviteModules).map(([mKey, canAccess]) => ({
           company_id: selectedCompany.id,
           user_id: resData.userId,
@@ -377,7 +422,10 @@ export default function TeamManager() {
       });
       setShowInviteModal(false);
       setInviteEmail("");
+      setInvitePro("");
+      setInviteProPhone(false);
       fetchMembers();
+      fetchFreePros();
       fetchCompanyAndUserModules();
     } catch (err: any) {
       setFeedback({
@@ -411,6 +459,7 @@ export default function TeamManager() {
           onClick={() => {
             setFeedback(null);
             setShowInviteModal(true);
+            if (activeCompanyModules.beauty) fetchFreePros();
           }}
           className="bg-primary hover:bg-primary-dark text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-xs transition-all flex items-center gap-2 self-start sm:self-auto cursor-pointer"
         >
@@ -470,6 +519,7 @@ export default function TeamManager() {
               const roleObj = ROLE_DEFINITIONS.find((r) => r.value === member.role);
               const isAdmin = member.role === "admin";
               const isMasterMember = member.role === "master";
+              const isProfessionalMember = member.role === "professional";
               const userPerms = userPermissionsMap[member.user_id] || {};
 
               return (
@@ -502,7 +552,18 @@ export default function TeamManager() {
 
                     {/* Cargo / Tag & Ações */}
                     <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto">
-                      {!isMasterMember && (
+                      {isProfessionalMember && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-gray-400 font-medium">Cargo:</span>
+                          <span
+                            className={`text-xs font-semibold px-2.5 py-1.5 rounded-xl border ${roleObj?.badgeColor ?? ""}`}
+                          >
+                            {roleObj?.label ?? "Profissional parceiro"}
+                          </span>
+                        </div>
+                      )}
+
+                      {!isMasterMember && !isProfessionalMember && (
                         <div className="flex items-center gap-1.5">
                           <span className="text-[10px] text-gray-400 font-medium">Cargo:</span>
                           <select
@@ -550,6 +611,7 @@ export default function TeamManager() {
                   </div>
 
                   {/* Matriz de Checkboxes dos Módulos Liberados para a Empresa */}
+                  {!isProfessionalMember && (
                   <div className="pt-2 border-t border-gray-100">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
@@ -601,6 +663,7 @@ export default function TeamManager() {
                       })}
                     </div>
                   </div>
+                  )}
                 </div>
               );
             })}
@@ -612,7 +675,7 @@ export default function TeamManager() {
       {showInviteModal && (
         <div
           className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => setShowInviteModal(false)}
+          onClick={() => closeInviteModal()}
         >
           <div
             className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 flex flex-col max-h-[92dvh] sm:max-h-[88vh] overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
@@ -627,7 +690,7 @@ export default function TeamManager() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowInviteModal(false)}
+                onClick={() => closeInviteModal()}
                 className="text-gray-400 hover:text-gray-600 text-sm font-bold p-1.5 -mr-1 rounded-lg cursor-pointer"
               >
                 ✕
@@ -655,7 +718,9 @@ export default function TeamManager() {
                     Nível de Acesso (Cargo) *
                   </label>
                   <div className="space-y-2">
-                    {ROLE_DEFINITIONS.filter((r) => r.value !== "master").map((r) => (
+                    {ROLE_DEFINITIONS.filter(
+                      (r) => r.value !== "master" && (r.value !== "professional" || activeCompanyModules.beauty)
+                    ).map((r) => (
                       <label
                         key={r.value}
                         className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
@@ -683,8 +748,44 @@ export default function TeamManager() {
                   </div>
                 </div>
 
+                {inviteRole === "professional" && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">
+                        Cadastro do profissional *
+                      </label>
+                      <select
+                        value={invitePro}
+                        onChange={(e) => setInvitePro(e.target.value)}
+                        className="w-full px-3.5 py-2.5 sm:py-2 text-base sm:text-xs border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white"
+                      >
+                        <option value="">Escolha quem vai receber o acesso...</option>
+                        {freePros.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                      {freePros.length === 0 && (
+                        <p className="text-[11px] text-gray-500 mt-1">
+                          Nenhum profissional ativo sem acesso. Cadastre-o primeiro na Agenda do Salão.
+                        </p>
+                      )}
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={inviteProPhone}
+                        onChange={(e) => setInviteProPhone(e.target.checked)}
+                        className="rounded text-primary focus:ring-primary"
+                      />
+                      <span>Pode ver o telefone dos clientes que atende</span>
+                    </label>
+                  </div>
+                )}
+
                 {/* Pré-seleção de Módulos para o Novo Usuário */}
-                {inviteRole !== "admin" && (
+                {inviteRole !== "admin" && inviteRole !== "professional" && (
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">
                       Módulos com Acesso Liberado:
@@ -722,7 +823,7 @@ export default function TeamManager() {
               <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-2 p-3.5 sm:p-4 border-t border-gray-100 bg-gray-50/90 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowInviteModal(false)}
+                  onClick={() => closeInviteModal()}
                   className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 transition-colors border border-gray-200 sm:border-transparent rounded-xl text-center cursor-pointer"
                 >
                   Cancelar
