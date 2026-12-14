@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
 import { generateMonthRange, formatMonthToBR } from "@/lib/reports/calculations";
@@ -964,7 +965,11 @@ function HelpTooltip({ text }: { text: string }) {
 
     // 1. Se houver transação vinculada, remove a transação para manter integridade
     if (inst.linked_transaction_id) {
-      await supabase.from("transactions").delete().eq("id", inst.linked_transaction_id);
+      const { error: delErr } = await supabase.from("transactions").delete().eq("id", inst.linked_transaction_id);
+      if (delErr) {
+        alert(isPeriodLockedError(delErr) ? PERIOD_LOCKED_MESSAGE : `Erro ao desfazer: ${delErr.message}`);
+        return;
+      }
     }
 
     // 2. Retorna parcela para scheduled

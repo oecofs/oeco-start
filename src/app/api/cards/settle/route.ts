@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 
 export async function POST(req: NextRequest) {
   try {
@@ -98,6 +99,9 @@ export async function POST(req: NextRequest) {
         .select()
         .single();
 
+      if (isPeriodLockedError(txError)) {
+        return NextResponse.json({ error: PERIOD_LOCKED_MESSAGE }, { status: 409 });
+      }
       if (!txError && newTx) {
         createdTransactionId = newTx.id;
       }

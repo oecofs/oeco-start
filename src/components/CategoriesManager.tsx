@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, RECORD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 
 type Category = {
   id: string;
@@ -178,7 +179,7 @@ export default function CategoriesManager() {
       .eq("id", category.id);
 
     if (error) {
-      setError("Erro ao excluir categoria.");
+      setError(isPeriodLockedError(error) ? RECORD_LOCKED_MESSAGE : "Erro ao excluir categoria.");
       return;
     }
 

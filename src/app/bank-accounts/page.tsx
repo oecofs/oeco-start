@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, RECORD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import Navigation from "@/components/Navigation";
 
 type BankAccount = {
@@ -160,7 +161,11 @@ export default function BankAccountsPage() {
 
   async function handleDelete(account: BankAccount) {
     if (!confirm(`Excluir a conta "${account.name}"? As transações vinculadas ficarão sem conta.`)) return;
-    await supabase.from("bank_accounts").delete().eq("id", account.id);
+    const { error: delError } = await supabase.from("bank_accounts").delete().eq("id", account.id);
+    if (delError) {
+      setError(isPeriodLockedError(delError) ? RECORD_LOCKED_MESSAGE : `Erro ao excluir conta: ${delError.message}`);
+      return;
+    }
     setSuccess("Conta excluída.");
     fetchAccounts();
   }

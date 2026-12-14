@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, PERIOD_LOCKED_MESSAGE, RECORD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import Navigation from "@/components/Navigation";
 import { uploadFinancialDocument } from "@/lib/storage/attachments";
 import { useSignedStorageUrl } from "@/lib/storage/signedUrl";
@@ -673,7 +674,7 @@ export default function LegalCasesPage() {
       if (error) throw error;
       await loadData();
     } catch (err: any) {
-      alert(`Erro ao excluir processo: ${err.message}`);
+      alert(isPeriodLockedError(err) ? RECORD_LOCKED_MESSAGE : `Erro ao excluir processo: ${err.message}`);
     }
   };
 
@@ -702,7 +703,7 @@ export default function LegalCasesPage() {
         prev.map((e) => (e.id === item.id && e.source === item.source ? { ...e, refund_status: newStatus } : e))
       );
     } catch (err: any) {
-      alert(`Erro ao atualizar status de reembolso: ${err.message}`);
+      alert(isPeriodLockedError(err) ? PERIOD_LOCKED_MESSAGE : `Erro ao atualizar status de reembolso: ${err.message}`);
     } finally {
       setUpdatingRefund(false);
     }
@@ -716,23 +717,24 @@ export default function LegalCasesPage() {
     try {
       const today = new Date().toISOString().split("T")[0];
 
-      await Promise.all([
-        supabase
-          .from("payables")
-          .update({ refund_status: "refunded", refunded_at: today })
-          .eq("legal_case_id", caseId)
-          .neq("refund_status", "refunded"),
-        supabase
-          .from("transactions")
-          .update({ refund_status: "refunded" })
-          .eq("legal_case_id", caseId)
-          .neq("refund_status", "refunded"),
-      ]);
+      // Transações primeiro: se o mês estiver bloqueado, nada fica meio salvo
+      const { error: trxErr } = await supabase
+        .from("transactions")
+        .update({ refund_status: "refunded" })
+        .eq("legal_case_id", caseId)
+        .neq("refund_status", "refunded");
+      if (trxErr) throw trxErr;
+      const { error: payErr } = await supabase
+        .from("payables")
+        .update({ refund_status: "refunded", refunded_at: today })
+        .eq("legal_case_id", caseId)
+        .neq("refund_status", "refunded");
+      if (payErr) throw payErr;
 
       await loadData();
       alert("Todas as custas foram marcadas como reembolsadas com sucesso!");
     } catch (err: any) {
-      alert(`Erro ao atualizar custas: ${err.message}`);
+      alert(isPeriodLockedError(err) ? PERIOD_LOCKED_MESSAGE : `Erro ao atualizar custas: ${err.message}`);
     } finally {
       setUpdatingRefund(false);
     }
@@ -991,6 +993,17 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
       const today = new Date().toISOString().split("T")[0];
       const baseMonth = settlementDueDate.slice(0, 7);
 
+      // 0. Custas deduzidas: marca as transações primeiro (se o mês estiver
+      //    bloqueado, para aqui, antes de criar qualquer conta a pagar)
+      if (settlementDeductPendingCosts && settlementPendingCosts > 0) {
+        const { error: trxErr } = await supabase
+          .from("transactions")
+          .update({ refund_status: "refunded" })
+          .eq("legal_case_id", currentSettlementCase.id)
+          .neq("refund_status", "refunded");
+        if (trxErr) throw trxErr;
+      }
+
       // 1. Gera Conta a Pagar (Repasse ao Cliente) no Contas a Pagar
       let createdPayableId: string | null = null;
       if (settlementCalculation.netClient > 0) {
@@ -1022,18 +1035,11 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
 
       // 2. Se optou por deduzir custas pendentes, marca as custas do processo como 'refunded'
       if (settlementDeductPendingCosts && settlementPendingCosts > 0) {
-        await Promise.all([
-          supabase
-            .from("payables")
-            .update({ refund_status: "refunded", refunded_at: today, refund_notes: "Dedução automática no Alvará" })
-            .eq("legal_case_id", currentSettlementCase.id)
-            .neq("refund_status", "refunded"),
-          supabase
-            .from("transactions")
-            .update({ refund_status: "refunded" })
-            .eq("legal_case_id", currentSettlementCase.id)
-            .neq("refund_status", "refunded"),
-        ]);
+        await supabase
+          .from("payables")
+          .update({ refund_status: "refunded", refunded_at: today, refund_notes: "Dedução automática no Alvará" })
+          .eq("legal_case_id", currentSettlementCase.id)
+          .neq("refund_status", "refunded");
       }
 
       // 3. Salva Registro do Alvará em legal_settlements
@@ -1123,7 +1129,7 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
         alert("Alvará liquidado com sucesso! Os repasses foram agendados no Contas a Pagar.");
       }
     } catch (err: any) {
-      alert(`Erro ao liquidar alvará: ${err.message}`);
+      alert(isPeriodLockedError(err) ? PERIOD_LOCKED_MESSAGE : `Erro ao liquidar alvará: ${err.message}`);
     } finally {
       setSavingSettlement(false);
     }
@@ -1143,6 +1149,16 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
     if (!confirmDelete) return;
 
     try {
+      // 0. Reabre as custas nas transações primeiro (mês bloqueado → para aqui)
+      if (Number(st.deducted_costs_amount) > 0) {
+        const { error: trxErr } = await supabase
+          .from("transactions")
+          .update({ refund_status: "pending" })
+          .eq("legal_case_id", st.legal_case_id)
+          .eq("refund_status", "refunded");
+        if (trxErr) throw trxErr;
+      }
+
       // 1. Exclui contas a pagar dos splits e os splits vinculados
       const { data: splitsToDelete } = await supabase
         .from("legal_fee_splits")
@@ -1152,7 +1168,8 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
       if (splitsToDelete && splitsToDelete.length > 0) {
         for (const sp of splitsToDelete) {
           if (sp.payable_id) {
-            await supabase.from("payables").delete().eq("id", sp.payable_id);
+            const { error: spErr } = await supabase.from("payables").delete().eq("id", sp.payable_id);
+            if (spErr) throw spErr;
           }
         }
         await supabase.from("legal_fee_splits").delete().eq("settlement_id", st.id);
@@ -1160,23 +1177,17 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
 
       // 2. Se foi gerada uma conta a pagar de repasse ao cliente, exclui do contas a pagar
       if (st.client_payable_id) {
-        await supabase.from("payables").delete().eq("id", st.client_payable_id);
+        const { error: cpErr } = await supabase.from("payables").delete().eq("id", st.client_payable_id);
+        if (cpErr) throw cpErr;
       }
 
       // 2. Se houve dedução de custas, reverte as custas deduzidas para 'pending'
       if (Number(st.deducted_costs_amount) > 0) {
-        await Promise.all([
-          supabase
-            .from("payables")
-            .update({ refund_status: "pending", refunded_at: null, refund_notes: null })
-            .eq("legal_case_id", st.legal_case_id)
-            .eq("refund_notes", "Dedução automática no Alvará"),
-          supabase
-            .from("transactions")
-            .update({ refund_status: "pending" })
-            .eq("legal_case_id", st.legal_case_id)
-            .eq("refund_status", "refunded"),
-        ]);
+        await supabase
+          .from("payables")
+          .update({ refund_status: "pending", refunded_at: null, refund_notes: null })
+          .eq("legal_case_id", st.legal_case_id)
+          .eq("refund_notes", "Dedução automática no Alvará");
       }
 
       // 3. Exclui a liquidação
@@ -1190,7 +1201,7 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
       alert("Liquidação judicial excluída com sucesso!");
       await loadData();
     } catch (err: any) {
-      alert(`Erro ao excluir liquidação judicial: ${err.message}`);
+      alert(isPeriodLockedError(err) ? PERIOD_LOCKED_MESSAGE : `Erro ao excluir liquidação judicial: ${err.message}`);
     }
   };
 

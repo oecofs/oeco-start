@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, RECORD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
 import SuppliersManager from "@/components/SuppliersManager";
@@ -914,10 +915,11 @@ export default function PayablesPage() {
 
     try {
       // 1. Desvincula qualquer transação bancária vinculada
-      await supabase
+      const { error: unlinkError } = await supabase
         .from("transactions")
         .update({ payable_id: null })
         .eq("payable_id", id);
+      if (unlinkError) throw unlinkError;
 
       // 2. Remove o registro
       const { error } = await supabase.from("payables").delete().eq("id", id);
@@ -925,7 +927,7 @@ export default function PayablesPage() {
 
       await loadPayables();
     } catch (err: any) {
-      alert(`Erro ao excluir: ${err.message}`);
+      alert(isPeriodLockedError(err) ? RECORD_LOCKED_MESSAGE : `Erro ao excluir: ${err.message}`);
     }
   };
 
