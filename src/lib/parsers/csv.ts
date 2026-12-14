@@ -22,7 +22,8 @@ export type ColumnMapping = {
  * Detecta o delimitador do CSV (vírgula, ponto e vírgula, ou tab)
  */
 export function detectDelimiter(text: string): string {
-  const firstLine = text.split("\n")[0] || "";
+  const clean = text.replace(/^\uFEFF/, "");
+  const firstLine = clean.split("\n")[0] || "";
   const counts = {
     comma: (firstLine.match(/,/g) || []).length,
     semicolon: (firstLine.match(/;/g) || []).length,
@@ -213,12 +214,13 @@ export function parseCSV(
     throw new Error("Arquivo CSV vazio.");
   }
 
-  const lines = content.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const cleanContent = content.replace(/^\uFEFF/, "");
+  const lines = cleanContent.split(/\r?\n/).filter((line) => line.trim().length > 0);
   if (lines.length < 2) {
     throw new Error("CSV inválido: precisa ter pelo menos um cabeçalho e uma linha de dados.");
   }
 
-  const delimiter = detectDelimiter(content);
+  const delimiter = detectDelimiter(cleanContent);
   const headers = parseCSVLine(lines[0], delimiter);
 
   let mapping: ColumnMapping;
