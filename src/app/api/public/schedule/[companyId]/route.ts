@@ -11,6 +11,7 @@ export async function GET(
     const { companyId } = params;
     const { searchParams } = new URL(request.url);
     const phone = searchParams.get("phone");
+    const name = searchParams.get("name");
 
     const admin = createAdminClient();
 
@@ -36,6 +37,7 @@ export async function GET(
       {
         p_company_id: companyId,
         p_phone: phone || null,
+        p_name: name || null,
       }
     );
 
@@ -71,30 +73,12 @@ export async function GET(
       .eq("is_active", true)
       .order("name");
 
-    let customer = null;
-    let smartSuggestion = null;
-
-    if (phone) {
-      const cleanPhone = phone.replace(/\D/g, "");
-      const { data: custData } = await admin
-        .from("customers")
-        .select("id, name, phone")
-        .eq("company_id", companyId)
-        .ilike("phone", `%${cleanPhone.slice(-8)}%`)
-        .limit(1)
-        .maybeSingle();
-
-      if (custData) {
-        customer = custData;
-      }
-    }
-
+    // Sem a função do banco não há sugestão: nunca devolve dados de clientes
     return NextResponse.json({
       company,
       professionals: professionals || [],
       services: services || [],
-      customer,
-      smartSuggestion,
+      smartSuggestion: null,
       scheduleSettings,
     });
   } catch (err: any) {
