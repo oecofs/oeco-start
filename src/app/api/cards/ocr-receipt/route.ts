@@ -1,13 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import { userHasCompanyAccess } from "@/lib/supabase/company-access";
+
+// Limite do arquivo enviado para a IA (a leitura é paga por uso)
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export async function POST(req: NextRequest) {
   try {
+    // Só usuário logado, com acesso à empresa, pode usar a leitura por IA
+    const supabase = createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    }
+
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
     const terminalHint = formData.get("terminal_hint") as string | null;
+    const companyId = formData.get("company_id");
 
-    if (!file) {
+    if (!(await userHasCompanyAccess(supabase, user.id, companyId))) {
+      return NextResponse.json({ error: "Sem acesso a esta empresa." }, { status: 403 });
+    }
+
+    if (!file || typeof file === "string") {
       return NextResponse.json({ error: "Nenhum arquivo enviado." }, { status: 400 });
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      return NextResponse.json({ error: "Imagem muito grande (máximo 10 MB)." }, { status: 413 });
+    }
+
+    if (file.type && !file.type.startsWith("image/")) {
+      return NextResponse.json({ error: "Envie uma imagem do comprovante." }, { status: 415 });
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());

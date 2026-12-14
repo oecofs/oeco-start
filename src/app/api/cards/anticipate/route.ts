@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+import { userHasCompanyAccess } from "@/lib/supabase/company-access";
 import { calculateAnticipation } from "@/lib/cards";
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const supabase = createClient(supabaseUrl, supabaseKey);
 
 export async function POST(req: NextRequest) {
   try {
+    // Cliente do usuário logado: o RLS do banco só deixa ver/gravar dados das empresas dele.
+    const supabase = createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    }
+
     const body = await req.json();
     const {
       company_id,
@@ -18,9 +26,33 @@ export async function POST(req: NextRequest) {
       notes,
     } = body;
 
-    if (!company_id || !installment_ids || installment_ids.length === 0 || !bank_account_id) {
+    if (
+      !company_id ||
+      !Array.isArray(installment_ids) ||
+      installment_ids.length === 0 ||
+      !bank_account_id
+    ) {
       return NextResponse.json(
         { error: "Parâmetros obrigatórios ausentes (empresa, parcelas ou conta bancária)." },
+        { status: 400 }
+      );
+    }
+
+    if (!(await userHasCompanyAccess(supabase, user.id, company_id))) {
+      return NextResponse.json({ error: "Sem acesso a esta empresa." }, { status: 403 });
+    }
+
+    // A conta bancária precisa ser da mesma empresa
+    const { data: bankAccount } = await supabase
+      .from("bank_accounts")
+      .select("id")
+      .eq("id", bank_account_id)
+      .eq("company_id", company_id)
+      .maybeSingle();
+
+    if (!bankAccount) {
+      return NextResponse.json(
+        { error: "Conta bancária não encontrada nesta empresa." },
         { status: 400 }
       );
     }
@@ -126,7 +158,8 @@ export async function POST(req: NextRequest) {
           linked_transaction_id: incomeTx?.id || null,
           settlement_notes: notes || `Antecipado a ${ratePercent}% a.m.`,
         })
-        .eq("id", item.installment.id);
+        .eq("id", item.installment.id)
+        .eq("company_id", company_id);
     }
 
     return NextResponse.json({

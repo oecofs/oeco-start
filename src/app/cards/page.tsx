@@ -789,6 +789,7 @@ function HelpTooltip({ text }: { text: string }) {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("terminal_hint", terminals[0]?.acquirer || "stone");
+    if (selectedCompany) formData.append("company_id", selectedCompany.id);
 
     try {
       const res = await fetch("/api/cards/ocr-receipt", {
