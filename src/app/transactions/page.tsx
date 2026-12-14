@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
+import { Fragment, useState, useEffect, useCallback, useMemo, Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
@@ -15,7 +15,9 @@ import {
   parsePeriodParams,
   monthsInRange,
   fetchAllTransactionsInRange,
+  computePeriodBalances,
 } from "@/lib/ledger/periodBalance";
+import PeriodBalanceCards from "@/components/PeriodBalanceCards";
 import FinalizeReconciliationModal from "@/components/FinalizeReconciliationModal";
 import { isReconciled } from "@/lib/reconciliation";
 import { buildRuleSuggestions, BankRule, HistoryRow } from "@/lib/bankRules";
@@ -134,6 +136,7 @@ function TransactionsContent() {
   const [allReceivables, setAllReceivables] = useState<any[]>([]);
   const [contractsList, setContractsList] = useState<{ id: string; client_name: string; title: string }[]>([]);
   const [bankAccounts, setBankAccounts] = useState<{ id: string; name: string }[]>([]);
+  const [openings, setOpenings] = useState<Record<string, number> | null>(null);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [showAccountFilter, setShowAccountFilter] = useState(false);
 
@@ -247,8 +250,21 @@ function TransactionsContent() {
         .range(from, to);
       if (error) throw error;
       return page || [];
-    }).catch(() => [] as Transaction[]);
-    setTransactions(data);
+    }).catch(() => null);
+    setTransactions(data || []);
+
+    // Saldo de cada conta no início do período (sem saldo confiável → null, a tela avisa)
+    const { data: balData, error: balError } = await supabase.rpc("account_balances_before", {
+      p_company_id: selectedCompany.id,
+      p_date: activePeriod.from,
+    });
+    setOpenings(
+      data && !balError && balData
+        ? Object.fromEntries(
+            (balData as { bank_account_id: string; balance: number }[]).map((r) => [r.bank_account_id, Number(r.balance)])
+          )
+        : null
+    );
 
     // 2. Histórico de transações conciliadas da empresa (base para sugerir novas regras)
     const { data: histData } = await supabase
@@ -502,6 +518,22 @@ function TransactionsContent() {
     filterLevel3SubId,
     categories,
   ]);
+
+  // Saldo do período por conta marcada. Usa TODAS as transações carregadas
+  // (os filtros de status/tipo/categoria só escondem linhas; o saldo é o do extrato).
+  const balanceAccountIds = useMemo(
+    () => (selectedAccountIds.length > 0 ? selectedAccountIds : bankAccounts.map((a) => a.id)),
+    [selectedAccountIds, bankAccounts]
+  );
+  const periodBalances = useMemo(() => {
+    if (!openings) return null;
+    const selected = Object.fromEntries(
+      balanceAccountIds.filter((id) => id in openings).map((id) => [id, openings[id]])
+    );
+    return computePeriodBalances(selected, transactions);
+  }, [openings, balanceAccountIds, transactions]);
+  // Linha "Saldo ao fim do dia" só faz sentido com uma conta (é como o extrato do banco)
+  const dailyBalanceAccountId = balanceAccountIds.length === 1 ? balanceAccountIds[0] : null;
 
   const allReconciled =
     transactions.length > 0 && transactions.every((t) => t.is_reconciled || t.is_internal_transfer);
@@ -1138,6 +1170,15 @@ function TransactionsContent() {
           />
         ) : (
         <>
+        {/* Saldo do período por conta (para conferir com o extrato) */}
+        {!loading && selectedCompany && (
+          <PeriodBalanceCards
+            accounts={bankAccounts.filter((a) => balanceAccountIds.includes(a.id))}
+            byAccount={periodBalances ? periodBalances.byAccount : null}
+            total={periodBalances && balanceAccountIds.length > 1 ? periodBalances.total : null}
+          />
+        )}
+
         {/* Banner de Filtro de Recebível Vinculado (vindo de Contratos) */}
         {filterReceivableId && (
           <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-indigo-900 font-semibold shadow-xs">
@@ -1373,9 +1414,31 @@ function TransactionsContent() {
                     const subIsSelected = isSubcategory(trx.category_id);
                     const subs = parentId ? getSubcategories(parentId) : [];
                     const suggestion = suggestionsMap.get(trx.id);
+                    // Lista do mais novo para o mais antigo: o saldo do fim do dia vai no topo do grupo do dia
+                    const dayEndBalance =
+                      dailyBalanceAccountId &&
+                      periodBalances &&
+                      (index === 0 || filteredTransactions[index - 1].date !== trx.date)
+                        ? periodBalances.endOfDay[dailyBalanceAccountId]?.[trx.date]
+                        : undefined;
 
                     return (
-                      <tr key={trx.id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                      <Fragment key={trx.id}>
+                      {dayEndBalance !== undefined && (
+                        <tr className="bg-slate-50 border-b border-slate-200">
+                          <td colSpan={11} className="py-2 px-2 md:px-3">
+                            <div className="sticky left-0 flex items-center justify-between gap-3 w-[calc(100vw-3rem)] md:w-auto text-xs">
+                              <span className="font-semibold text-slate-600">
+                                Saldo ao fim de {trx.date.split("-").reverse().slice(0, 2).join("/")}
+                              </span>
+                              <span className={`font-extrabold ${dayEndBalance < 0 ? "text-red-600" : "text-slate-900"}`}>
+                                {formatCurrency(dayEndBalance)}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      <tr className="border-b border-gray-50 hover:bg-gray-50/50">
                         <td className="py-2 px-2 md:px-3 text-center whitespace-nowrap relative">
                           <button
                             onClick={() => setTransferMenuId(transferMenuId === trx.id ? null : trx.id)}
@@ -1740,6 +1803,7 @@ function TransactionsContent() {
                           )}
                         </td>
                       </tr>
+                      </Fragment>
                     );
                   })}
                 </tbody>
