@@ -8,6 +8,14 @@ import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
+import PeriodPicker from "@/components/PeriodPicker";
+import {
+  Period,
+  monthPeriod,
+  parsePeriodParams,
+  monthsInRange,
+  fetchAllTransactionsInRange,
+} from "@/lib/ledger/periodBalance";
 import FinalizeReconciliationModal from "@/components/FinalizeReconciliationModal";
 import { isReconciled } from "@/lib/reconciliation";
 import { buildRuleSuggestions, BankRule, HistoryRow } from "@/lib/bankRules";
@@ -78,6 +86,25 @@ function TransactionsContent() {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }
 
+  // Período (dia ou intervalo) vindo da URL: ?de=AAAA-MM-DD&ate=AAAA-MM-DD. Sem ele, vale o mês.
+  const deParam = searchParams.get("de");
+  const ateParam = searchParams.get("ate");
+  const customPeriod = useMemo(() => parsePeriodParams(deParam, ateParam), [deParam, ateParam]);
+  const isPeriodMode = customPeriod !== null;
+
+  function setCustomPeriod(p: Period | null) {
+    const params = new URLSearchParams(searchParams.toString());
+    if (p) {
+      params.set("de", p.from);
+      params.set("ate", p.to);
+    } else {
+      params.delete("de");
+      params.delete("ate");
+    }
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
+
   // Mês inicial vindo da URL ou atual
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const urlMonth = searchParams.get("month");
@@ -85,6 +112,9 @@ function TransactionsContent() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   });
+
+  // Intervalo efetivamente mostrado: o período escolhido ou o mês inteiro
+  const activePeriod: Period = customPeriod ?? monthPeriod(selectedMonth);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [historicalTransactions, setHistoricalTransactions] = useState<HistoryRow[]>([]);
@@ -204,14 +234,21 @@ function TransactionsContent() {
     }
 
     setLoading(true);
-    // 1. Transações do mês atual
-    const { data } = await supabase
-      .from("transactions")
-      .select("*")
-      .eq("company_id", selectedCompany.id)
-      .eq("month_ref", selectedMonth)
-      .order("date", { ascending: false });
-    setTransactions(data || []);
+    // 1. Transações do mês ou do período escolhido (em páginas de 1.000)
+    const data = await fetchAllTransactionsInRange<Transaction>(async (from, to) => {
+      const { data: page, error } = await supabase
+        .from("transactions")
+        .select("*")
+        .eq("company_id", selectedCompany.id)
+        .gte("date", activePeriod.from)
+        .lte("date", activePeriod.to)
+        .order("date", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to);
+      if (error) throw error;
+      return page || [];
+    }).catch(() => [] as Transaction[]);
+    setTransactions(data);
 
     // 2. Histórico de transações conciliadas da empresa (base para sugerir novas regras)
     const { data: histData } = await supabase
@@ -229,7 +266,7 @@ function TransactionsContent() {
       .from("receivables")
       .select("*")
       .eq("company_id", selectedCompany.id)
-      .eq("month_ref", selectedMonth)
+      .in("month_ref", monthsInRange(activePeriod))
       .eq("is_active", true);
     setReceivables(recData || []);
 
@@ -251,7 +288,7 @@ function TransactionsContent() {
 
     setLoading(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase, selectedMonth, selectedCompany]);
+  }, [supabase, activePeriod.from, activePeriod.to, selectedCompany]);
 
   // Regras de conciliação da empresa (todas, inclusive pausadas e ignoradas)
   async function fetchRules() {
@@ -910,7 +947,9 @@ function TransactionsContent() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `transacoes_conciliadas_${selectedMonth}.csv`;
+    link.download = isPeriodMode
+      ? `transacoes_conciliadas_${activePeriod.from}_a_${activePeriod.to}.csv`
+      : `transacoes_conciliadas_${selectedMonth}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -995,7 +1034,8 @@ function TransactionsContent() {
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2 flex-wrap items-center">
-            <MonthSelector value={selectedMonth} onChange={setSelectedMonth} />
+            {!isPeriodMode && <MonthSelector value={selectedMonth} onChange={setSelectedMonth} />}
+            <PeriodPicker value={customPeriod} onChange={setCustomPeriod} defaultPeriod={activePeriod} />
             {bankAccounts.length > 1 && (
               <div className="relative">
                 <button
@@ -1272,7 +1312,7 @@ function TransactionsContent() {
           )}
         </div>
 
-        {allReconciled && (
+        {allReconciled && !isPeriodMode && (
           <div className="bg-green-50 border border-green-200 rounded-lg p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
             <p className="text-sm text-green-700 font-medium">✅ Todas as transações foram conciliadas!</p>
             <button
