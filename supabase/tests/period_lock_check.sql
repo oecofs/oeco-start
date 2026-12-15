@@ -256,6 +256,74 @@ BEGIN
 END $$;
 
 -- -------------------------------------------------------------------------
+-- 4b. Achados da revisão final (068)
+-- -------------------------------------------------------------------------
+-- Preparo como dono do banco: empresa B com conta e saldos salvos, e
+-- saldos salvos da conta de A em 2099-01 (bloqueado) e 2099-02 (aberto).
+RESET ROLE;
+
+INSERT INTO companies (id, name, is_active) VALUES
+  ('a3000000-0000-4000-8000-00000000000b', 'TESTE PL Empresa B', true);
+INSERT INTO bank_accounts (id, company_id, name, initial_balance_date) VALUES
+  ('b3000000-0000-4000-8000-0000000000b2', 'a3000000-0000-4000-8000-00000000000b', 'TESTE PL Conta B', '1999-12-01');
+INSERT INTO bank_account_monthly_closures (company_id, bank_account_id, month_ref) VALUES
+  ('a3000000-0000-4000-8000-00000000000b', 'b3000000-0000-4000-8000-0000000000b2', '2026-01'),
+  ('a3000000-0000-4000-8000-00000000000a', 'b3000000-0000-4000-8000-0000000000b1', '2099-01'),
+  ('a3000000-0000-4000-8000-00000000000a', 'b3000000-0000-4000-8000-0000000000b1', '2099-02');
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  '{"sub":"13000000-0000-4000-8000-000000000002","role":"authenticated","email":"teste.pl.admin@exemplo.test"}', true);
+
+DO $$
+DECLARE v_ok boolean;
+BEGIN
+  -- data num mês bloqueado (2099-01) com month_ref de um mês aberto
+  v_ok := false;
+  BEGIN
+    INSERT INTO transactions (user_id, company_id, bank_account_id, month_ref, date, description, amount)
+    VALUES (auth.uid(), 'a3000000-0000-4000-8000-00000000000a', 'b3000000-0000-4000-8000-0000000000b1',
+            '2099-02', '2099-01-15', 'TESTE PL data trocada', -1);
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%PERIODO_BLOQUEADO%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('data em mes bloqueado com month_ref aberto', v_ok);
+
+  v_ok := false;
+  BEGIN
+    UPDATE transactions SET date = '2099-01-20'
+     WHERE id = 'd3000000-0000-4000-8000-0000000000d2';
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%PERIODO_BLOQUEADO%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('mudar a data para mes bloqueado', v_ok);
+
+  -- transação de A apontando para a conta de B não apaga os saldos de B
+  BEGIN
+    INSERT INTO transactions (user_id, company_id, bank_account_id, month_ref, date, description, amount)
+    VALUES (auth.uid(), 'a3000000-0000-4000-8000-00000000000a', 'b3000000-0000-4000-8000-0000000000b2',
+            '2000-01', '2000-01-15', 'TESTE PL conta alheia', -1);
+  EXCEPTION WHEN others THEN NULL;
+  END;
+
+  -- editar mês aberto anterior não apaga o saldo salvo do mês bloqueado
+  INSERT INTO transactions (user_id, company_id, bank_account_id, month_ref, date, description, amount)
+  VALUES (auth.uid(), 'a3000000-0000-4000-8000-00000000000a', 'b3000000-0000-4000-8000-0000000000b1',
+          '2098-12', '2098-12-15', 'TESTE PL dezembro', -1);
+END $$;
+
+-- conferido como dono do banco (o cliente não enxerga a empresa B)
+RESET ROLE;
+INSERT INTO _r (caso, ok)
+SELECT 'nao apaga saldos de outra empresa',
+       EXISTS (SELECT 1 FROM bank_account_monthly_closures
+                WHERE bank_account_id = 'b3000000-0000-4000-8000-0000000000b2' AND month_ref = '2026-01');
+INSERT INTO _r (caso, ok)
+SELECT 'mes bloqueado guarda seu saldo salvo',
+       EXISTS (SELECT 1 FROM bank_account_monthly_closures
+                WHERE bank_account_id = 'b3000000-0000-4000-8000-0000000000b1' AND month_ref = '2099-01')
+   AND NOT EXISTS (SELECT 1 FROM bank_account_monthly_closures
+                WHERE bank_account_id = 'b3000000-0000-4000-8000-0000000000b1' AND month_ref = '2099-02');
+
+-- -------------------------------------------------------------------------
 -- 5. Exclusão da empresa inteira (ação do master, aqui como dono do banco)
 -- -------------------------------------------------------------------------
 RESET ROLE;

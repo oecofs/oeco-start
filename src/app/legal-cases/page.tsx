@@ -1149,6 +1149,39 @@ Por gentileza, após a transferência, nos envie o comprovante para liquidação
     if (!confirmDelete) return;
 
     try {
+      // Antes de mudar qualquer coisa: as contas a pagar que serão apagadas
+      // estão ligadas a transações de mês bloqueado? Então nada muda.
+      const { data: splitRows, error: splitErr } = await supabase
+        .from("legal_fee_splits")
+        .select("payable_id")
+        .eq("settlement_id", st.id);
+      if (splitErr) throw splitErr;
+      const payableIds = [
+        ...(splitRows || []).map((sp) => sp.payable_id),
+        st.client_payable_id,
+      ].filter(Boolean) as string[];
+      if (payableIds.length > 0) {
+        const { data: linkedTrx, error: linkedErr } = await supabase
+          .from("transactions")
+          .select("month_ref")
+          .in("payable_id", payableIds);
+        if (linkedErr) throw linkedErr;
+        const months = Array.from(new Set((linkedTrx || []).map((t) => t.month_ref)));
+        if (months.length > 0) {
+          const { data: lockedRows, error: lockedErr } = await supabase
+            .from("reconciliation_status")
+            .select("month_ref")
+            .eq("company_id", st.company_id)
+            .in("month_ref", months)
+            .not("locked_at", "is", null);
+          if (lockedErr) throw lockedErr;
+          if ((lockedRows || []).length > 0) {
+            alert(RECORD_LOCKED_MESSAGE);
+            return;
+          }
+        }
+      }
+
       // 0. Reabre as custas nas transações primeiro (mês bloqueado → para aqui)
       if (Number(st.deducted_costs_amount) > 0) {
         const { error: trxErr } = await supabase
