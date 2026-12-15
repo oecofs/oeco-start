@@ -324,6 +324,88 @@ SELECT 'mes bloqueado guarda seu saldo salvo',
                 WHERE bank_account_id = 'b3000000-0000-4000-8000-0000000000b1' AND month_ref = '2099-02');
 
 -- -------------------------------------------------------------------------
+-- 4c. Bloquear em ordem e nada sobre outras empresas (069)
+-- -------------------------------------------------------------------------
+-- Agora: 2099-01 bloqueado. Finaliza 2098-11, 2099-02 e 2099-03.
+UPDATE reconciliation_status SET status = 'sent_to_cfo', finalized_at = now()
+ WHERE company_id = 'a3000000-0000-4000-8000-00000000000a' AND month_ref = '2099-03';
+INSERT INTO reconciliation_status (company_id, user_id, month_ref, status, finalized_at) VALUES
+  ('a3000000-0000-4000-8000-00000000000a', '13000000-0000-4000-8000-000000000001', '2098-11', 'sent_to_cfo', now()),
+  ('a3000000-0000-4000-8000-00000000000a', '13000000-0000-4000-8000-000000000001', '2099-02', 'sent_to_cfo', now());
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims',
+  '{"sub":"13000000-0000-4000-8000-000000000001","role":"authenticated","email":"teste.pl.master@exemplo.test"}', true);
+
+DO $$
+DECLARE v_ok boolean;
+BEGIN
+  -- 2099-03 com 2099-02 aberto no meio: recusa e diz qual mês falta
+  v_ok := false;
+  BEGIN
+    PERFORM lock_period('a3000000-0000-4000-8000-00000000000a', '2099-03');
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%02/2099%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('nao pula mes ao bloquear (depois)', v_ok);
+
+  -- 2098-11 com 2098-12 aberto antes de 2099-01 bloqueado: recusa
+  v_ok := false;
+  BEGIN
+    PERFORM lock_period('a3000000-0000-4000-8000-00000000000a', '2098-11');
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%12/2098%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('nao pula mes ao bloquear (antes)', v_ok);
+
+  -- em ordem funciona
+  v_ok := true;
+  BEGIN
+    PERFORM lock_period('a3000000-0000-4000-8000-00000000000a', '2099-02');
+    PERFORM lock_period('a3000000-0000-4000-8000-00000000000a', '2099-03');
+  EXCEPTION WHEN others THEN v_ok := false;
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('bloquear em ordem funciona', v_ok);
+
+  -- desbloquear o meio deixaria um buraco: recusa e aponta o último bloqueado
+  v_ok := false;
+  BEGIN
+    PERFORM unlock_period('a3000000-0000-4000-8000-00000000000a', '2099-02');
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%03/2099%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('nao desbloqueia o meio', v_ok);
+
+  v_ok := true;
+  BEGIN
+    PERFORM unlock_period('a3000000-0000-4000-8000-00000000000a', '2099-03');
+  EXCEPTION WHEN others THEN v_ok := false;
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('desbloquear a ponta funciona', v_ok);
+END $$;
+
+-- o cliente de A não descobre nada sobre a empresa B
+SELECT set_config('request.jwt.claims',
+  '{"sub":"13000000-0000-4000-8000-000000000002","role":"authenticated","email":"teste.pl.admin@exemplo.test"}', true);
+
+DO $$
+DECLARE v_ok boolean;
+BEGIN
+  v_ok := false;
+  BEGIN
+    PERFORM period_is_locked('a3000000-0000-4000-8000-00000000000b', '2026-01');
+  EXCEPTION WHEN others THEN v_ok := true;
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('nao responde sobre outra empresa', v_ok);
+
+  v_ok := false;
+  BEGIN
+    v_ok := period_is_locked('a3000000-0000-4000-8000-00000000000a', '2099-01');
+  EXCEPTION WHEN others THEN v_ok := false;
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('responde sobre a propria empresa', v_ok);
+END $$;
+
+RESET ROLE;
+
+-- -------------------------------------------------------------------------
 -- 5. Exclusão da empresa inteira (ação do master, aqui como dono do banco)
 -- -------------------------------------------------------------------------
 RESET ROLE;
