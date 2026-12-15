@@ -5,6 +5,8 @@
 --    pode ser bloqueado ("Bloqueie 12/2026 antes de bloquear 01/2027.").
 --    Desbloquear também: não dá para desbloquear um mês do meio da sequência.
 --    O primeiro bloqueio de uma empresa pode ser em qualquer mês.
+--    Mês alterado depois de finalizado não pode ser bloqueado: é preciso
+--    finalizar de novo antes (os saldos de fechamento dele foram apagados).
 -- 2. "O mês está bloqueado?" só responde para quem tem acesso à empresa.
 --    Para os outros, dá erro (não diz nem sim nem não).
 
@@ -59,6 +61,13 @@ DECLARE
 BEGIN
   IF NOT is_master(auth.uid()) THEN
     RAISE EXCEPTION 'Só o master pode bloquear o período.' USING ERRCODE = '42501';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM reconciliation_status
+              WHERE company_id = p_company_id AND month_ref = p_month_ref
+                AND changed_after_finalize_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'Este mês foi alterado depois de finalizado. Finalize de novo antes de bloquear.'
+      USING ERRCODE = 'P0001';
   END IF;
 
   -- Há mês bloqueado antes e o mês anterior está aberto: falta ele.

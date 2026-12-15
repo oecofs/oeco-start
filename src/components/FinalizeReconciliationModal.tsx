@@ -400,6 +400,7 @@ export default function FinalizeReconciliationModal({
           const dueDate = `${nextYear}-${String(nextMonth).padStart(2, "0")}-${day}`;
 
           return {
+            company_id: selectedCompany.id,
             client_name: r.client_name,
             description: r.description,
             amount: r.amount,
@@ -416,6 +417,7 @@ export default function FinalizeReconciliationModal({
         const { data: existingNextMonth } = await supabase
           .from("receivables")
           .select("id, client_name, description, recurring_day")
+          .eq("company_id", selectedCompany.id)
           .eq("month_ref", nextMonthRef)
           .eq("is_recurring", true)
           .eq("is_active", true);
@@ -434,7 +436,11 @@ export default function FinalizeReconciliationModal({
         );
 
         if (toInsert.length > 0) {
-          await supabase.from("receivables").insert(toInsert);
+          const { error: recurringError } = await supabase.from("receivables").insert(toInsert);
+          if (recurringError) {
+            failWith(recurringError, "O mês foi finalizado, mas os recebíveis recorrentes do próximo mês não foram criados.");
+            return;
+          }
         }
       }
 

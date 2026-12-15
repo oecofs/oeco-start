@@ -244,6 +244,14 @@ BEGIN
    WHERE company_id = 'a3000000-0000-4000-8000-00000000000a' AND month_ref = '2099-01';
   INSERT INTO _r (caso, ok) VALUES ('aviso nao e apagado na mao', COALESCE(v_ok, false));
 
+  -- mês alterado depois de finalizado não pode ser bloqueado: finalizar de novo antes
+  v_ok := false;
+  BEGIN
+    PERFORM lock_period('a3000000-0000-4000-8000-00000000000a', '2099-01');
+  EXCEPTION WHEN others THEN v_ok := SQLERRM LIKE '%Finalize de novo%';
+  END;
+  INSERT INTO _r (caso, ok) VALUES ('nao bloqueia mes alterado depois de finalizado', v_ok);
+
   UPDATE reconciliation_status SET status = 'sent_to_cfo', finalized_at = clock_timestamp()
    WHERE company_id = 'a3000000-0000-4000-8000-00000000000a' AND month_ref = '2099-01';
   SELECT changed_after_finalize_at IS NULL AND finalized_by_email = 'teste.pl.master@exemplo.test'
