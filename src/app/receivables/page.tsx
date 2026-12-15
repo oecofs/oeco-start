@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useCompany } from "@/contexts/CompanyContext";
+import { isPeriodLockedError, RECORD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import Navigation from "@/components/Navigation";
 import MonthSelector from "@/components/MonthSelector";
 import CustomersManager, { Customer } from "@/components/CustomersManager";
@@ -629,7 +630,11 @@ export default function ReceivablesPage() {
         // Se nenhuma parcela foi paga ainda, podemos regenerar o cronograma completo
         if (!hasPaidInstallments) {
           // Remove parcelas antigas
-          await supabase.from("receivables").delete().eq("contract_id", editingContractId);
+          const { error: delOldError } = await supabase.from("receivables").delete().eq("contract_id", editingContractId);
+          if (delOldError) {
+            setError(isPeriodLockedError(delOldError) ? RECORD_LOCKED_MESSAGE : "Erro ao refazer as parcelas do contrato.");
+            return;
+          }
 
           // Insere novo cronograma
           const installmentsToInsert = previewInstallments.map((item) => ({
@@ -741,17 +746,20 @@ export default function ReceivablesPage() {
       // 1. Desvincula transações associadas aos recebíveis deste contrato
       const recIds = installments.map((i) => i.id);
       if (recIds.length > 0) {
-        await supabase
+        const { error: unlinkError } = await supabase
           .from("transactions")
           .update({ receivable_id: null })
           .in("receivable_id", recIds);
+        if (unlinkError) throw unlinkError;
 
         // 2. Remove os recebíveis do contrato
-        await supabase.from("receivables").delete().eq("contract_id", contract.id);
+        const { error: recDelError } = await supabase.from("receivables").delete().eq("contract_id", contract.id);
+        if (recDelError) throw recDelError;
       }
 
       // 3. Remove o contrato
-      await supabase.from("contracts").delete().eq("id", contract.id);
+      const { error: contractDelError } = await supabase.from("contracts").delete().eq("id", contract.id);
+      if (contractDelError) throw contractDelError;
 
       setSuccess(`Contrato "${contract.title}" excluído com sucesso!`);
       if (selectedContractDetails?.id === contract.id) {
@@ -760,7 +768,7 @@ export default function ReceivablesPage() {
       fetchReceivablesData();
     } catch (err) {
       console.error("Erro ao excluir contrato:", err);
-      setError("Erro ao excluir contrato.");
+      setError(isPeriodLockedError(err as { message?: string }) ? RECORD_LOCKED_MESSAGE : "Erro ao excluir contrato.");
     }
   }
 
@@ -962,7 +970,7 @@ export default function ReceivablesPage() {
     if (!confirm("Tem certeza que deseja excluir este recebível?")) return;
     const { error } = await supabase.from("receivables").delete().eq("id", id);
     if (error) {
-      setError("Erro ao excluir recebível.");
+      setError(isPeriodLockedError(error) ? RECORD_LOCKED_MESSAGE : "Erro ao excluir recebível.");
       return;
     }
     setSuccess("Recebível excluído!");

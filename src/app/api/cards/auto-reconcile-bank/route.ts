@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,6 +22,18 @@ export async function POST(req: NextRequest) {
         { error: "Empresa e mês de referência são obrigatórios." },
         { status: 400 }
       );
+    }
+
+    // Mês bloqueado pela Oeco: nada a conciliar
+    const { data: locked, error: lockErr } = await supabase.rpc("period_is_locked", {
+      p_company_id: company_id,
+      p_month_ref: month_ref,
+    });
+    if (lockErr) {
+      return NextResponse.json({ error: "Erro ao conferir o bloqueio do mês: " + lockErr.message }, { status: 500 });
+    }
+    if (locked) {
+      return NextResponse.json({ error: PERIOD_LOCKED_MESSAGE }, { status: 409 });
     }
 
     // 1. Buscar transações de entrada não conciliadas no mês
@@ -135,6 +148,20 @@ export async function POST(req: NextRequest) {
 
       const instIds = pair.installments.map((i) => i.id);
 
+      // Marca a transação bancária como conciliada (primeiro: se o banco
+      // recusar, as parcelas não ficam baixadas pela metade)
+      const { error: trxErr } = await supabase
+        .from("transactions")
+        .update({
+          is_reconciled: true,
+          card_installment_id: instIds[0],
+        })
+        .eq("id", pair.transaction.id);
+      if (isPeriodLockedError(trxErr)) {
+        return NextResponse.json({ error: PERIOD_LOCKED_MESSAGE }, { status: 409 });
+      }
+      if (trxErr) throw trxErr;
+
       // Atualiza as parcelas
       await supabase
         .from("card_installments")
@@ -145,15 +172,6 @@ export async function POST(req: NextRequest) {
           linked_transaction_id: pair.transaction.id,
         })
         .in("id", instIds);
-
-      // Marca a transação bancária como conciliada
-      await supabase
-        .from("transactions")
-        .update({
-          is_reconciled: true,
-          card_installment_id: instIds[0],
-        })
-        .eq("id", pair.transaction.id);
     }
 
     return NextResponse.json({

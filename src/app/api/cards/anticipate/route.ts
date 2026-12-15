@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { isPeriodLockedError, PERIOD_LOCKED_MESSAGE } from "@/lib/ledger/periodLock";
 import { userHasCompanyAccess } from "@/lib/supabase/company-access";
 import { calculateAnticipation } from "@/lib/cards";
 
@@ -126,12 +127,15 @@ export async function POST(req: NextRequest) {
 
     if (txError) {
       console.error("Erro ao criar transação de antecipação:", txError);
+      if (isPeriodLockedError(txError)) {
+        return NextResponse.json({ error: PERIOD_LOCKED_MESSAGE }, { status: 409 });
+      }
     }
 
     // 5. Se houver taxa/juros de antecipação, registrar a despesa financeira correspondente
     if (calc.totalAnticipationFee > 0) {
       const expenseDescription = `Taxa / Juros de Antecipação de Cartões (${ratePercent}% a.m.) - ${firstTerminal}`;
-      await supabase.from("transactions").insert({
+      const { error: feeError } = await supabase.from("transactions").insert({
         company_id,
         bank_account_id,
         category_id: expenseCat?.id || null,
@@ -141,6 +145,7 @@ export async function POST(req: NextRequest) {
         month_ref: monthRef,
         is_reconciled: true,
       });
+      if (feeError) console.error("Erro ao criar transação da taxa de antecipação:", feeError);
     }
 
     // 6. Atualizar as parcelas para o status 'anticipated'
