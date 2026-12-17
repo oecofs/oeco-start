@@ -233,9 +233,20 @@ function RegistrarDespesaContent() {
         }
 
         setOcrSuccessMsg("✨ Dados lidos com sucesso pela IA!");
+      } else {
+        setFeedback({
+          type: "error",
+          message:
+            resData?.error ||
+            "A IA não conseguiu ler este comprovante. Preencha os dados à mão ou tente de novo.",
+        });
       }
     } catch (err: any) {
       console.error("Erro no processamento OCR:", err);
+      setFeedback({
+        type: "error",
+        message: "Não foi possível ler o comprovante agora. Preencha os dados à mão ou tente de novo.",
+      });
     } finally {
       setOcrLoading(false);
     }

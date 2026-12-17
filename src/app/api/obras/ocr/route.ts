@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { readReceiptWithGemini } from "@/lib/obras/readReceipt";
+
+// PDF demora mais para a IA ler; com o plano B são até 2 tentativas
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
@@ -26,69 +30,25 @@ export async function POST(request: Request) {
 
     // Se houver chave do Gemini configurada, usamos IA Vision para extração precisa
     if (apiKey) {
-      try {
-        const mimeMatch = imageBase64.match(/^data:([^;]+);base64,/);
-        const mimeType =
-          mimeMatch && ["image/jpeg", "image/png", "application/pdf"].includes(mimeMatch[1])
-            ? mimeMatch[1]
-            : "image/jpeg";
-        const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, "");
+      const mimeMatch = imageBase64.match(/^data:([^;]+);base64,/);
+      const mimeType =
+        mimeMatch && ["image/jpeg", "image/png", "application/pdf"].includes(mimeMatch[1])
+          ? mimeMatch[1]
+          : "image/jpeg";
+      const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, "");
 
-        const prompt = `Você é um leitor especialista em Notas Fiscais (NFC-e, DANFE), Recibos de Material de Construção e Comprovantes Pix/Bancários do Brasil.
-Analise este documento/recibo (foto ou PDF) e retorne ESTRITAMENTE um objeto JSON válido (sem blocos markdown adicionais) com os seguintes campos:
-{
-  "valor": <número decimal do valor total, ex: 1540.50>,
-  "data": "<data da compra no formato YYYY-MM-DD, ou null se ilegível>",
-  "fornecedor": "<nome/razão social ou fantasia da loja/fornecedor>",
-  "cnpj": "<CNPJ do fornecedor se visível, ou null>",
-  "descricao": "<resumo breve do que foi comprado ou serviço prestado, ex: Cimento, Areia e Tubos>",
-  "forma_pagamento": "<pix, boleto, cartao_credito, cartao_debito, dinheiro ou outro>",
-  "categoria_sugerida": "<Material Básico, Hidráulica, Elétrica, Mão de Obra, Acabamento, Ferramentas, Locação de Equipamentos ou Outros>"
-}
-Se algum campo não estiver claro, faça a melhor inferência possível ou deixe null.`;
-
-        const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    { text: prompt },
-                    {
-                      inlineData: {
-                        mimeType,
-                        data: cleanBase64,
-                      },
-                    },
-                  ],
-                },
-              ],
-              generationConfig: {
-                responseMimeType: "application/json",
-                temperature: 0.1,
-              },
-            }),
-          }
-        );
-
-        if (geminiRes.ok) {
-          const geminiData = await geminiRes.json();
-          const rawText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (rawText) {
-            const parsed = JSON.parse(rawText);
-            return NextResponse.json({
-              success: true,
-              data: parsed,
-              source: "gemini-vision",
-            });
-          }
-        }
-      } catch (geminiError) {
-        console.error("Erro na chamada do Gemini Vision:", geminiError);
+      const result = await readReceiptWithGemini(apiKey, cleanBase64, mimeType);
+      if (result.ok) {
+        return NextResponse.json({ success: true, data: result.data, source: "gemini-vision" });
       }
+      console.error("Leitura de NF falhou em todos os modelos:", result.error);
+      return NextResponse.json(
+        {
+          error:
+            "A IA não conseguiu ler este comprovante. Preencha os dados à mão ou tente de novo em instantes.",
+        },
+        { status: 502 }
+      );
     }
 
     // Fallback inteligente (se a chave da IA não estiver configurada no ambiente ainda)
