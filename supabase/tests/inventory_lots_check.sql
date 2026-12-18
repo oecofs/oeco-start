@@ -18,6 +18,7 @@
 --   Z = item com saldo 5 (tentativa de ligar lote sem informar o lote)
 --   Y = item sem saldo (liga lote sem lote inicial; usado como "outro item")
 --   N = item comum, sem lote
+--   W = item com saldo negativo (-2)
 -- =========================================================================
 
 BEGIN;
@@ -44,7 +45,8 @@ INSERT INTO inventory_items (id, company_id, name, current_stock, average_cost) 
   ('11000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item X', 10, 5),
   ('11000000-0000-4000-8000-000000000002', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item Z', 5, 3),
   ('11000000-0000-4000-8000-000000000003', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item Y', 0, 0),
-  ('11000000-0000-4000-8000-000000000004', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item N', 3, 2);
+  ('11000000-0000-4000-8000-000000000004', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item N', 3, 2),
+  ('11000000-0000-4000-8000-000000000005', 'a1000000-0000-4000-8000-00000000000a', 'TESTE Item W', -2, 4);
 
 -- A partir daqui, tudo como admin_a logado (usuário comum, com RLS)
 SET LOCAL ROLE authenticated;
@@ -97,6 +99,29 @@ BEGIN
   IF (SELECT track_lots FROM inventory_items WHERE id = '11000000-0000-4000-8000-000000000002')
      OR (SELECT count(*) FROM inventory_lots WHERE item_id = '11000000-0000-4000-8000-000000000002') <> 0 THEN
     RAISE EXCEPTION 'FALHOU: ligar lote com saldo exige lote (item ficou alterado)';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE: ligar lote com saldo negativo recusado
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_recusou BOOLEAN := false;
+BEGIN
+  BEGIN
+    PERFORM inventory_enable_lots('11000000-0000-4000-8000-000000000005', 'LW', '2027-03-01');
+  EXCEPTION WHEN raise_exception THEN
+    v_recusou := true;
+  END;
+  IF NOT v_recusou THEN
+    RAISE EXCEPTION 'FALHOU: ligar lote com saldo negativo recusado (aceitou saldo negativo)';
+  END IF;
+
+  IF (SELECT track_lots FROM inventory_items WHERE id = '11000000-0000-4000-8000-000000000005')
+     OR (SELECT current_stock FROM inventory_items WHERE id = '11000000-0000-4000-8000-000000000005') <> -2
+     OR (SELECT count(*) FROM inventory_lots WHERE item_id = '11000000-0000-4000-8000-000000000005') <> 0 THEN
+    RAISE EXCEPTION 'FALHOU: ligar lote com saldo negativo recusado (item ficou alterado)';
   END IF;
 END $$;
 
@@ -342,6 +367,35 @@ BEGIN
   END;
   IF NOT v_recusou THEN
     RAISE EXCEPTION 'FALHOU: ligar lote direto bloqueado (desligou direto)';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE: inserir item com lote direto bloqueado
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_recusou BOOLEAN := false;
+BEGIN
+  BEGIN
+    INSERT INTO inventory_items (company_id, name, current_stock, track_lots)
+    VALUES ('a1000000-0000-4000-8000-00000000000a', 'TESTE Item direto', 5, true);
+  EXCEPTION WHEN raise_exception THEN
+    v_recusou := true;
+  END;
+  IF NOT v_recusou THEN
+    RAISE EXCEPTION 'FALHOU: inserir item com lote direto bloqueado (criou item já com lote)';
+  END IF;
+
+  IF (SELECT count(*) FROM inventory_items WHERE name = 'TESTE Item direto') <> 0 THEN
+    RAISE EXCEPTION 'FALHOU: inserir item com lote direto bloqueado (item ficou gravado)';
+  END IF;
+
+  -- item comum novo (sem lote) continua sendo criado normalmente
+  INSERT INTO inventory_items (company_id, name, current_stock)
+  VALUES ('a1000000-0000-4000-8000-00000000000a', 'TESTE Item comum novo', 1);
+  IF (SELECT count(*) FROM inventory_items WHERE name = 'TESTE Item comum novo') <> 1 THEN
+    RAISE EXCEPTION 'FALHOU: inserir item com lote direto bloqueado (item comum não foi criado)';
   END IF;
 END $$;
 

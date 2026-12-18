@@ -58,13 +58,22 @@ CREATE POLICY "inventory_lots_select_policy" ON inventory_lots
 -- -------------------------------------------------------------------------
 -- 2. TRIGGER DE GUARDA (inventory_items)
 --    Num item com lote, o saldo só muda pela soma dos lotes; e a opção
---    track_lots só muda pela função inventory_enable_lots.
+--    track_lots só muda (ou já nasce ligada) pela função inventory_enable_lots.
 -- -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION inventory_items_lot_guard()
 RETURNS TRIGGER
 SET search_path = public
 AS $$
 BEGIN
+  -- Item novo já nascendo com lote: só pela função (senão fica saldo sem lote)
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.track_lots
+       AND current_setting('app.inventory_lot_sync', true) IS DISTINCT FROM 'on' THEN
+      RAISE EXCEPTION 'O controle de lote e validade do item "%" só pode ser ligado pelo Estoque.', NEW.name;
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF NEW.track_lots IS DISTINCT FROM OLD.track_lots
      AND current_setting('app.inventory_lot_sync', true) IS DISTINCT FROM 'on' THEN
     RAISE EXCEPTION 'O controle de lote e validade do item "%" só pode ser alterado pelo Estoque.', OLD.name;
@@ -82,7 +91,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_inventory_items_lot_guard ON inventory_items;
 CREATE TRIGGER trg_inventory_items_lot_guard
-  BEFORE UPDATE OF current_stock, track_lots ON inventory_items
+  BEFORE INSERT OR UPDATE OF current_stock, track_lots ON inventory_items
   FOR EACH ROW EXECUTE FUNCTION inventory_items_lot_guard();
 
 -- -------------------------------------------------------------------------
@@ -153,6 +162,10 @@ BEGIN
 
   IF v_item.track_lots THEN
     RAISE EXCEPTION 'O item "%" já controla lote e validade.', v_item.name;
+  END IF;
+
+  IF v_item.current_stock < 0 THEN
+    RAISE EXCEPTION 'O saldo atual de "%" está negativo; ajuste o estoque antes de ligar o controle de lote.', v_item.name;
   END IF;
 
   IF v_item.current_stock > 0
