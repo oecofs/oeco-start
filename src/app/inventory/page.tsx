@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
-import { InventoryCategory, InventoryItem } from "@/types/inventory";
+import { InventoryCategory, InventoryItem, InventoryLot } from "@/types/inventory";
 import InventoryKPIs from "@/components/inventory/InventoryKPIs";
 import InventoryItemsTable from "@/components/inventory/InventoryItemsTable";
 import RestockTable from "@/components/inventory/RestockTable";
@@ -22,6 +22,7 @@ export default function InventoryPage() {
 
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [categories, setCategories] = useState<InventoryCategory[]>([]);
+  const [lots, setLots] = useState<InventoryLot[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modais e Estados de UI
@@ -44,6 +45,7 @@ export default function InventoryPage() {
     if (!selectedCompany) {
       setItems([]);
       setCategories([]);
+      setLots([]);
       setLoading(false);
       return;
     }
@@ -79,6 +81,18 @@ export default function InventoryPage() {
         });
       } else {
         setItems(itemData || []);
+      }
+
+      // Busca lotes (inclui lotes zerados: o modal usa os números deles na entrada)
+      const { data: lotData, error: lotError } = await supabase
+        .from("inventory_lots")
+        .select("*")
+        .eq("company_id", selectedCompany.id);
+
+      if (lotError) {
+        console.error("Erro ao buscar lotes:", lotError);
+      } else {
+        setLots(lotData || []);
       }
     } catch (err: any) {
       console.error("Erro inesperado:", err);
@@ -188,11 +202,70 @@ export default function InventoryPage() {
     serviceVariation?: "small" | "medium" | "large" | "custom" | null;
     createPayable?: boolean;
     dueDate?: string;
+    lotId?: string;
+    lotNumber?: string;
+    expirationDate?: string;
   }) {
     if (!selectedCompany) return;
 
     const targetItem = items.find((i) => i.id === data.itemId);
     if (!targetItem) throw new Error("Item não encontrado.");
+
+    // Item com controle de lote: o banco atualiza saldo, custo médio e lote.
+    if (targetItem.track_lots) {
+      try {
+        let payableId: string | null = null;
+        if (data.type === "in_purchase" && data.createPayable) {
+          const now = new Date();
+          const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+          const { data: payableData, error: payableError } = await supabase
+            .from("payables")
+            .insert({
+              company_id: selectedCompany.id,
+              description: `Compra Estoque: ${targetItem.name} (${data.quantity} ${targetItem.unit})`,
+              amount: data.quantity * data.unitCost,
+              due_date: data.dueDate || localToday,
+              status: "open",
+              notes: data.documentRef ? `Ref Doc/NF: ${data.documentRef}` : undefined,
+            })
+            .select("id")
+            .single();
+          if (!payableError && payableData?.id) payableId = payableData.id;
+        }
+
+        const { error: rpcError } = await supabase.rpc("inventory_lot_movement", {
+          p_item_id: targetItem.id,
+          p_type: data.type,
+          p_quantity: data.quantity,
+          p_unit_cost: data.unitCost,
+          p_lot_id: data.lotId ?? null,
+          p_lot_number: data.lotNumber ?? null,
+          p_expiration_date: data.expirationDate ?? null,
+          p_document_ref: data.documentRef || null,
+          p_notes: data.notes || null,
+          p_loss_reason: data.lossReason || null,
+          p_payable_id: payableId,
+        });
+        if (rpcError) throw rpcError;
+
+        const label =
+          data.type === "in_purchase"
+            ? "Entrada de compra"
+            : data.type === "out_consumption"
+            ? "Saída por consumo"
+            : "Baixa por perda/avaria";
+        setFeedback({
+          type: "success",
+          message: `${label} de ${data.quantity} ${targetItem.unit} registrada com sucesso para "${targetItem.name}"!`,
+        });
+        setItemForMovement(null);
+        fetchData();
+        return;
+      } catch (err: any) {
+        console.error("Erro ao registrar movimentação por lote:", err);
+        throw new Error(err.message || "Erro ao salvar movimentação no banco.");
+      }
+    }
 
     const currentStock = Number(targetItem.current_stock) || 0;
     const currentAverageCost = Number(targetItem.average_cost) || 0;
@@ -529,6 +602,7 @@ export default function InventoryPage() {
           setSuggestedMovementQty(null);
         }}
         items={items}
+        lots={lots}
         preselectedItem={itemForMovement}
         initialQuantity={suggestedMovementQty}
         onSaveMovement={handleSaveMovement}
