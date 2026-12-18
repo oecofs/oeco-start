@@ -31,7 +31,7 @@ export default function KardexDrawer({
       try {
         const { data, error } = await supabase
           .from("inventory_transactions")
-          .select("*")
+          .select("*, lot:inventory_lots(lot_number, expiration_date)")
           .eq("company_id", companyId)
           .eq("item_id", item.id)
           .order("created_at", { ascending: false });
@@ -216,6 +216,12 @@ export default function KardexDrawer({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       {renderTypeBadge(tx.type, tx.loss_reason)}
+                      {tx.lot && (
+                        <span className="text-[10px] font-mono bg-amber-50 text-amber-800 px-1.5 py-0.5 rounded">
+                          Lote {tx.lot.lot_number} (val.{" "}
+                          {tx.lot.expiration_date.split("-").reverse().join("/")})
+                        </span>
+                      )}
                       {tx.document_ref && (
                         <span className="text-[10px] font-mono bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded">
                           Doc: {tx.document_ref}

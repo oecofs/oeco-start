@@ -5,6 +5,7 @@ import { useCompany } from "@/contexts/CompanyContext";
 import { createClient } from "@/lib/supabase/client";
 import { InventoryCategory, InventoryItem, InventoryLot } from "@/types/inventory";
 import InventoryKPIs from "@/components/inventory/InventoryKPIs";
+import ExpiryPanel from "@/components/inventory/ExpiryPanel";
 import InventoryItemsTable from "@/components/inventory/InventoryItemsTable";
 import RestockTable from "@/components/inventory/RestockTable";
 import ItemModal from "@/components/inventory/ItemModal";
@@ -12,6 +13,12 @@ import MovementModal from "@/components/inventory/MovementModal";
 import KardexDrawer from "@/components/inventory/KardexDrawer";
 import CategoryManagerModal from "@/components/inventory/CategoryManagerModal";
 import { InventoryTransactionType, InventoryLossReason } from "@/types/inventory";
+
+// Data local em YYYY-MM-DD (toISOString usaria UTC e viraria o dia à noite no Brasil)
+function localTodayStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 export default function InventoryPage() {
   const { selectedCompany, isModuleAccessible } = useCompany();
@@ -502,7 +509,9 @@ export default function InventoryPage() {
       )}
 
       {/* Cards de Métricas (KPIs) */}
-      <InventoryKPIs items={items} loading={loading} />
+      <InventoryKPIs items={items} lots={lots} today={localTodayStr()} loading={loading} />
+
+      <ExpiryPanel lots={lots} items={items} today={localTodayStr()} />
 
       {/* Navegação por Abas (Catálogo Geral vs Reposição de Estoque) */}
       <div className="flex items-center gap-2 border-b border-gray-200">
@@ -549,6 +558,7 @@ export default function InventoryPage() {
       {activeTab === "catalog" ? (
         <InventoryItemsTable
           items={items}
+          lots={lots}
           categories={categories}
           loading={loading}
           onMovement={(item) => {
