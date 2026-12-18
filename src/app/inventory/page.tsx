@@ -92,10 +92,15 @@ export default function InventoryPage() {
   }, [fetchData]);
 
   // Salvar Item (Criar ou Atualizar)
-  async function handleSaveItem(itemData: Partial<InventoryItem>) {
+  async function handleSaveItem(
+    itemData: Partial<InventoryItem>,
+    opts?: { enableLots?: { lotNumber: string | null; expirationDate: string | null } }
+  ) {
     if (!selectedCompany) return;
 
     try {
+      let savedItemId: string | undefined = itemToEdit?.id;
+
       if (itemToEdit) {
         // Atualizar
         const { error } = await supabase
@@ -125,6 +130,7 @@ export default function InventoryPage() {
           .single();
 
         if (error) throw error;
+        savedItemId = insertedItem?.id;
 
         // Se o saldo inicial for > 0, grava a primeira movimentação no Kardex
         if (itemData.current_stock && itemData.current_stock > 0 && insertedItem) {
@@ -145,6 +151,21 @@ export default function InventoryPage() {
           type: "success",
           message: `Item "${itemData.name}" cadastrado com sucesso no catálogo!`,
         });
+      }
+
+      // Liga o controle de lote depois de salvar (o banco não aceita gravar direto)
+      if (opts?.enableLots && savedItemId) {
+        const { error: lotsError } = await supabase.rpc("inventory_enable_lots", {
+          p_item_id: savedItemId,
+          p_lot_number: opts.enableLots.lotNumber,
+          p_expiration_date: opts.enableLots.expirationDate,
+        });
+        if (lotsError) {
+          setFeedback({
+            type: "error",
+            message: `Item salvo, mas não foi possível ligar o controle de lote: ${lotsError.message}`,
+          });
+        }
       }
 
       setItemToEdit(null);
