@@ -31,7 +31,8 @@ export interface InventoryItem {
   // Controle de Lote e Validade
   batch_number?: string | null;
   expiration_date?: string | null;
-  
+  track_lots: boolean;
+
   // Fiscal
   ncm?: string | null;
   
@@ -66,6 +67,18 @@ export type InventoryTransactionType =
 
 export type InventoryLossReason = "expired" | "breakage" | "waste" | "theft" | "other";
 
+export interface InventoryLot {
+  id: string;
+  company_id: string;
+  item_id: string;
+  lot_number: string;
+  expiration_date: string; // YYYY-MM-DD
+  quantity: number;
+  unit_cost: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface InventoryTransaction {
   id: string;
   company_id: string;
@@ -85,9 +98,11 @@ export interface InventoryTransaction {
   service_variation?: "small" | "medium" | "large" | "custom" | null;
   notes?: string | null;
   created_by?: string | null;
+  lot_id?: string | null;
   created_at: string;
-  
+
   // Joins
   item?: InventoryItem | null;
+  lot?: InventoryLot | null;
 }
 

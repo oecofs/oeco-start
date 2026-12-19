@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import { InventoryCategory, InventoryItem, InventoryPurpose } from "@/types/inventory";
+import { InventoryCategory, InventoryItem, InventoryLot, InventoryPurpose } from "@/types/inventory";
 
 interface InventoryItemsTableProps {
   items: InventoryItem[];
+  lots?: InventoryLot[];
   categories: InventoryCategory[];
   loading?: boolean;
   onMovement: (item: InventoryItem) => void;
@@ -15,6 +16,7 @@ interface InventoryItemsTableProps {
 
 export default function InventoryItemsTable({
   items,
+  lots = [],
   categories,
   loading,
   onMovement,
@@ -305,7 +307,30 @@ export default function InventoryItemsTable({
 
                     {/* Lote / Validade */}
                     <td className="py-3 px-4">
-                      {item.expiration_date || item.batch_number ? (
+                      {item.track_lots ? (
+                        (() => {
+                          const active = lots.filter(
+                            (l) => l.item_id === item.id && Number(l.quantity) > 0
+                          );
+                          if (active.length === 0) {
+                            return (
+                              <span className="text-gray-400 italic text-[11px]">Sem lotes</span>
+                            );
+                          }
+                          const next = active
+                            .map((l) => l.expiration_date)
+                            .sort()[0]
+                            .split("-")
+                            .reverse()
+                            .join("/");
+                          return (
+                            <span className="text-[11px] font-medium text-gray-700">
+                              {active.length} {active.length === 1 ? "lote" : "lotes"} · próx. venc.{" "}
+                              {next}
+                            </span>
+                          );
+                        })()
+                      ) : item.expiration_date || item.batch_number ? (
                         <div className="flex flex-col text-[11px]">
                           {item.expiration_date && (
                             <span className="font-medium text-gray-700">

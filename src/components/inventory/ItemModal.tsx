@@ -2,11 +2,15 @@
 
 import React, { useState, useEffect } from "react";
 import { InventoryCategory, InventoryItem, InventoryPurpose, InventoryUnit } from "@/types/inventory";
+import { useCompany } from "@/contexts/CompanyContext";
 
 interface ItemModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (itemData: Partial<InventoryItem>) => Promise<void>;
+  onSave: (
+    itemData: Partial<InventoryItem>,
+    opts?: { enableLots?: { lotNumber: string | null; expirationDate: string | null } }
+  ) => Promise<void>;
   itemToEdit?: InventoryItem | null;
   categories: InventoryCategory[];
   companyId: string;
@@ -51,6 +55,9 @@ export default function ItemModal({
   const [batchNumber, setBatchNumber] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
   const [ncm, setNcm] = useState("");
+  const [trackLots, setTrackLots] = useState(false);
+  const { isModuleAccessible } = useCompany();
+  const hasBeauty = isModuleAccessible("beauty");
 
   // Saldos e Ponto de Pedido
   const [minStock, setMinStock] = useState("0");
@@ -82,6 +89,7 @@ export default function ItemModal({
       setBatchNumber(itemToEdit.batch_number || "");
       setExpirationDate(itemToEdit.expiration_date || "");
       setNcm(itemToEdit.ncm || "");
+      setTrackLots(!!itemToEdit.track_lots);
       setMinStock(String(itemToEdit.min_stock || 0));
       setMaxStock(itemToEdit.max_stock ? String(itemToEdit.max_stock) : "");
       setInitialStock(String(itemToEdit.current_stock || 0));
@@ -104,6 +112,7 @@ export default function ItemModal({
       setBatchNumber("");
       setExpirationDate("");
       setNcm("");
+      setTrackLots(false);
       setMinStock("0");
       setMaxStock("");
       setInitialStock("0");
@@ -138,10 +147,20 @@ export default function ItemModal({
     }
   }
 
+  const alreadyTracksLots = !!itemToEdit?.track_lots;
+  const stockForLots = itemToEdit
+    ? Number(itemToEdit.current_stock) || 0
+    : parseFloat(initialStock) || 0;
+  const needsLotInfo = trackLots && !alreadyTracksLots && stockForLots > 0;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
       setError("O nome do item é obrigatório.");
+      return;
+    }
+    if (needsLotInfo && (!batchNumber.trim() || !expirationDate)) {
+      setError("Informe lote e validade do saldo atual.");
       return;
     }
 
@@ -161,8 +180,12 @@ export default function ItemModal({
         net_content: netContent ? parseFloat(netContent) : null,
         net_unit: netContent ? netUnit : null,
         conversion_factor: conversionFactor ? parseFloat(conversionFactor) : 1.0,
-        batch_number: batchNumber.trim() || null,
-        expiration_date: expirationDate || null,
+        ...(trackLots
+          ? {}
+          : {
+              batch_number: batchNumber.trim() || null,
+              expiration_date: expirationDate || null,
+            }),
         ncm: ncm.trim() || null,
         min_stock: parseFloat(minStock) || 0,
         max_stock: maxStock ? parseFloat(maxStock) : null,
@@ -180,7 +203,14 @@ export default function ItemModal({
         payload.current_stock = parseFloat(initialStock) || 0;
       }
 
-      await onSave(payload);
+      const enableLots =
+        trackLots && !alreadyTracksLots
+          ? needsLotInfo
+            ? { lotNumber: batchNumber.trim(), expirationDate }
+            : { lotNumber: null, expirationDate: null }
+          : undefined;
+
+      await onSave(payload, enableLots ? { enableLots } : undefined);
       onClose();
     } catch (err: any) {
       setError(err?.message || "Erro ao salvar o item de estoque.");
@@ -468,31 +498,61 @@ export default function ItemModal({
                 <span className="h-px bg-gray-200 flex-1" />
               </h3>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Número do Lote
-                  </label>
-                  <input
-                    type="text"
-                    value={batchNumber}
-                    onChange={(e) => setBatchNumber(e.target.value)}
-                    placeholder="Ex: LOTE-2026-X"
-                    className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs font-mono"
-                  />
-                </div>
+              <label className="flex items-start gap-3 mb-3 min-h-[44px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={trackLots}
+                  disabled={alreadyTracksLots}
+                  onChange={(e) => setTrackLots(e.target.checked)}
+                  className="mt-0.5 w-5 h-5 text-primary focus:ring-primary"
+                />
+                <span>
+                  <span className="block text-xs font-bold text-gray-900">
+                    Controlar lote e validade
+                  </span>
+                  <span className="block text-[11px] text-gray-500 leading-tight">
+                    Cada entrada pede lote e validade; as saídas escolhem o lote. Não dá para desligar depois.
+                  </span>
+                </span>
+              </label>
 
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
-                    Data de Validade
-                  </label>
-                  <input
-                    type="date"
-                    value={expirationDate}
-                    onChange={(e) => setExpirationDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white"
-                  />
-                </div>
+              {hasBeauty && (
+                <p className="mb-3 text-[11px] leading-tight text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Atenção: itens com lote não podem ser vendidos nem usados como insumo pela comanda do Salão.
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {!alreadyTracksLots && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        {trackLots ? "Lote do saldo atual" : "Número do Lote"}
+                        {needsLotInfo && " *"}
+                      </label>
+                      <input
+                        type="text"
+                        value={batchNumber}
+                        onChange={(e) => setBatchNumber(e.target.value)}
+                        placeholder="Ex: LOTE-2026-X"
+                        className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        {trackLots ? "Validade do saldo atual" : "Data de Validade"}
+                        {needsLotInfo && " *"}
+                      </label>
+                      <input
+                        type="date"
+                        value={expirationDate}
+                        onChange={(e) => setExpirationDate(e.target.value)}
+                        className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">

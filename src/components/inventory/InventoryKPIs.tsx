@@ -1,14 +1,17 @@
 "use client";
 
 import React from "react";
-import { InventoryItem } from "@/types/inventory";
+import { InventoryItem, InventoryLot } from "@/types/inventory";
+import { groupLotsByExpiry } from "@/lib/inventory/lots";
 
 interface InventoryKPIsProps {
   items: InventoryItem[];
+  lots?: InventoryLot[];
+  today?: string;
   loading?: boolean;
 }
 
-export default function InventoryKPIs({ items, loading }: InventoryKPIsProps) {
+export default function InventoryKPIs({ items, lots = [], today, loading }: InventoryKPIsProps) {
   // 1. Total em Estoque (Valor Patrimonial contábil)
   const totalStockValue = items.reduce(
     (acc, item) => acc + (Number(item.current_stock) || 0) * (Number(item.average_cost) || 0),
@@ -24,15 +27,19 @@ export default function InventoryKPIs({ items, loading }: InventoryKPIsProps) {
   const zeroStockItems = items.filter((item) => Number(item.current_stock) <= 0);
 
   // 4. Lotes Próximos do Vencimento (próximos 30 dias)
-  const today = new Date();
+  const now = new Date();
   const in30Days = new Date();
-  in30Days.setDate(today.getDate() + 30);
+  in30Days.setDate(now.getDate() + 30);
 
+  // Itens sem controle de lote usam a validade do próprio item; os com lote contam por lote.
   const expiringItems = items.filter((item) => {
+    if (item.track_lots) return false;
     if (!item.expiration_date) return false;
     const exp = new Date(item.expiration_date);
-    return exp >= today && exp <= in30Days;
+    return exp >= now && exp <= in30Days;
   });
+  const expiringLotsCount = today ? groupLotsByExpiry(lots, today).d30.length : 0;
+  const expiringCount = expiringItems.length + expiringLotsCount;
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -130,13 +137,13 @@ export default function InventoryKPIs({ items, loading }: InventoryKPIsProps) {
             {loading ? (
               <span className="inline-block w-12 h-7 bg-gray-200 rounded animate-pulse" />
             ) : (
-              expiringItems.length
+              expiringCount
             )}
           </div>
           <p className="text-xs text-indigo-700 mt-1 font-medium">
-            {expiringItems.length === 0
+            {expiringCount === 0
               ? "Lotes e validades em dia"
-              : `${expiringItems.length} lote(s) vencendo em breve`}
+              : `${expiringCount} lote(s) vencendo em breve`}
           </p>
         </div>
       </div>

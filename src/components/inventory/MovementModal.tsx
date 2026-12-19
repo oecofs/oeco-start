@@ -5,12 +5,26 @@ import {
   InventoryItem,
   InventoryTransactionType,
   InventoryLossReason,
+  InventoryLot,
 } from "@/types/inventory";
+import { suggestLot } from "@/lib/inventory/lots";
+
+// Data local em YYYY-MM-DD (toISOString usaria UTC e viraria o dia à noite no Brasil)
+function localToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatDateBR(iso: string): string {
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
+}
 
 interface MovementModalProps {
   isOpen: boolean;
   onClose: () => void;
   items: InventoryItem[];
+  lots?: InventoryLot[];
   preselectedItem?: InventoryItem | null;
   initialQuantity?: number | null;
   onSaveMovement: (data: {
@@ -24,6 +38,9 @@ interface MovementModalProps {
     serviceVariation?: "small" | "medium" | "large" | "custom" | null;
     createPayable?: boolean;
     dueDate?: string;
+    lotId?: string;
+    lotNumber?: string;
+    expirationDate?: string;
   }) => Promise<void>;
 }
 
@@ -31,6 +48,7 @@ export default function MovementModal({
   isOpen,
   onClose,
   items,
+  lots = [],
   preselectedItem,
   initialQuantity,
   onSaveMovement,
@@ -47,6 +65,12 @@ export default function MovementModal({
   // Integração com Contas a Pagar
   const [createPayable, setCreatePayable] = useState(false);
   const [dueDate, setDueDate] = useState("");
+
+  // Controle de lote
+  const [lotId, setLotId] = useState("");
+  const [lotNumber, setLotNumber] = useState("");
+  const [expirationDate, setExpirationDate] = useState("");
+  const [expiryAutofilled, setExpiryAutofilled] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +92,49 @@ export default function MovementModal({
       setType("in_purchase");
     }
   }, [preselectedItem, items, isOpen, initialQuantity]);
+
+  const trackLots = !!activeItem?.track_lots;
+  const itemLots = activeItem ? lots.filter((l) => l.item_id === activeItem.id) : [];
+  const today = localToday();
+  const suggestedLot = trackLots && type !== "in_purchase"
+    ? suggestLot(itemLots, today, { includeExpired: type === "out_loss" })
+    : null;
+  const exitLots = itemLots
+    .filter((l) => Number(l.quantity) > 0)
+    .sort((a, b) => a.expiration_date.localeCompare(b.expiration_date));
+  const chosenLot = exitLots.find((l) => l.id === lotId) || null;
+
+  // Pré-seleciona o lote que vence primeiro ao trocar de item ou tipo
+  useEffect(() => {
+    if (!trackLots || type === "in_purchase") {
+      setLotId("");
+      return;
+    }
+    setLotId(suggestedLot?.id ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedItemId, type, trackLots, lots, isOpen]);
+
+  // Lote e validade da entrada não passam de um item/tipo para outro,
+  // nem ficam guardados depois de fechar ou cancelar
+  useEffect(() => {
+    setLotNumber("");
+    setExpirationDate("");
+    setExpiryAutofilled(false);
+  }, [isOpen, selectedItemId, type]);
+
+  // Preenche a validade só quando o número bate com UM lote existente;
+  // se deixar de bater (ou houver várias validades), limpa o que foi preenchido
+  function handleLotNumberChange(value: string) {
+    setLotNumber(value);
+    const matches = itemLots.filter((l) => l.lot_number === value.trim());
+    if (matches.length === 1) {
+      setExpirationDate(matches[0].expiration_date);
+      setExpiryAutofilled(true);
+    } else if (expiryAutofilled) {
+      setExpirationDate("");
+      setExpiryAutofilled(false);
+    }
+  }
 
   // Ao trocar de item selecionado, ajusta o custo unitário padrão
   function handleItemChange(newId: string) {
@@ -109,7 +176,23 @@ export default function MovementModal({
       setError("Informe uma quantidade válida maior que zero.");
       return;
     }
-    if (type !== "in_purchase" && numQty > currentStock) {
+    if (trackLots) {
+      if (type === "in_purchase") {
+        if (!lotNumber.trim() || !expirationDate) {
+          setError("Informe o lote e a validade.");
+          return;
+        }
+      } else {
+        if (!chosenLot) {
+          setError("Escolha o lote.");
+          return;
+        }
+        if (numQty > Number(chosenLot.quantity)) {
+          setError(`O lote ${chosenLot.lot_number} só tem ${Number(chosenLot.quantity).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} ${activeItem?.unit}.`);
+          return;
+        }
+      }
+    } else if (type !== "in_purchase" && numQty > currentStock) {
       if (!confirm(`A quantidade informada (${numQty}) é maior que o saldo em estoque (${currentStock}). Deseja continuar mesmo assim?`)) {
         return;
       }
@@ -130,12 +213,19 @@ export default function MovementModal({
         serviceVariation: type === "out_consumption" ? serviceVariation : null,
         createPayable: type === "in_purchase" && createPayable,
         dueDate: dueDate || undefined,
+        ...(trackLots
+          ? type === "in_purchase"
+            ? { lotNumber: lotNumber.trim(), expirationDate }
+            : { lotId: chosenLot!.id }
+          : {}),
       });
 
       // Limpar campos
       setQuantity("");
       setDocumentRef("");
       setNotes("");
+      setLotNumber("");
+      setExpirationDate("");
       setCreatePayable(false);
       onClose();
     } catch (err: any) {
@@ -260,6 +350,74 @@ export default function MovementModal({
                 ))}
               </select>
             </div>
+
+            {/* Lote e validade (só para itens com controle de lote) */}
+            {trackLots && type === "in_purchase" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Lote *</label>
+                  <input
+                    type="text"
+                    list="movement-lot-numbers"
+                    required
+                    value={lotNumber}
+                    onChange={(e) => handleLotNumberChange(e.target.value)}
+                    placeholder="Ex: L2"
+                    className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs"
+                  />
+                  <datalist id="movement-lot-numbers">
+                    {Array.from(new Set(itemLots.map((l) => l.lot_number))).map((n) => (
+                      <option key={n} value={n} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Validade *</label>
+                  <input
+                    type="date"
+                    required
+                    value={expirationDate}
+                    onChange={(e) => {
+                      setExpirationDate(e.target.value);
+                      setExpiryAutofilled(false);
+                    }}
+                    className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            {trackLots && type !== "in_purchase" && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Lote *</label>
+                <select
+                  required
+                  value={lotId}
+                  onChange={(e) => setLotId(e.target.value)}
+                  className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white font-medium"
+                >
+                  <option value="">Selecione o lote</option>
+                  {exitLots.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.lot_number} — vence {formatDateBR(l.expiration_date)}
+                      {l.expiration_date < today ? " (VENCIDO)" : ""} — saldo{" "}
+                      {Number(l.quantity).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {activeItem?.unit}
+                    </option>
+                  ))}
+                </select>
+                {!suggestedLot && (
+                  <p className="mt-1 text-xs text-amber-700">
+                    Nenhum lote dentro da validade com saldo. Escolha o lote manualmente.
+                  </p>
+                )}
+                {chosenLot && numQty > Number(chosenLot.quantity) && (
+                  <p className="mt-1 text-xs text-red-600 font-semibold">
+                    O lote {chosenLot.lot_number} só tem{" "}
+                    {Number(chosenLot.quantity).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} {activeItem?.unit}.
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* 3. Quantidade e Unidade */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
