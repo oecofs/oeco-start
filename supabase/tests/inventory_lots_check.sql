@@ -315,6 +315,87 @@ BEGIN
 END $$;
 
 -- -------------------------------------------------------------------------
+-- TESTE: historico direto em item com lote recusado
+--   (ex.: comanda do Salão gravando no Kardex de um item com lote)
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_lot_l2 UUID;
+  v_tx_antes BIGINT;
+  v_recusou BOOLEAN;
+BEGIN
+  SELECT id INTO v_lot_l2 FROM inventory_lots
+  WHERE item_id = '11000000-0000-4000-8000-000000000001' AND lot_number = 'L2';
+  SELECT count(*) INTO v_tx_antes FROM inventory_transactions WHERE item_id = '11000000-0000-4000-8000-000000000001';
+
+  -- sem lote
+  v_recusou := false;
+  BEGIN
+    INSERT INTO inventory_transactions (company_id, item_id, type, quantity)
+    VALUES ('a1000000-0000-4000-8000-00000000000a', '11000000-0000-4000-8000-000000000001', 'out_sale', 1);
+  EXCEPTION WHEN raise_exception THEN
+    v_recusou := true;
+  END;
+  IF NOT v_recusou THEN
+    RAISE EXCEPTION 'FALHOU: historico direto em item com lote recusado (aceitou sem lote)';
+  END IF;
+
+  -- com um lote do próprio item, mas fora da função
+  v_recusou := false;
+  BEGIN
+    INSERT INTO inventory_transactions (company_id, item_id, type, quantity, lot_id)
+    VALUES ('a1000000-0000-4000-8000-00000000000a', '11000000-0000-4000-8000-000000000001', 'out_sale', 1, v_lot_l2);
+  EXCEPTION WHEN raise_exception THEN
+    v_recusou := true;
+  END;
+  IF NOT v_recusou THEN
+    RAISE EXCEPTION 'FALHOU: historico direto em item com lote recusado (aceitou fora da função)';
+  END IF;
+
+  IF (SELECT count(*) FROM inventory_transactions WHERE item_id = '11000000-0000-4000-8000-000000000001') <> v_tx_antes THEN
+    RAISE EXCEPTION 'FALHOU: historico direto em item com lote recusado (linha ficou gravada)';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE: historico com lote de outro item recusado
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_lot_y UUID;
+  v_recusou BOOLEAN := false;
+BEGIN
+  SELECT id INTO v_lot_y FROM inventory_lots
+  WHERE item_id = '11000000-0000-4000-8000-000000000003' AND lot_number = 'LY';
+
+  -- item comum (N) apontando o lote do item Y
+  BEGIN
+    INSERT INTO inventory_transactions (company_id, item_id, type, quantity, lot_id)
+    VALUES ('a1000000-0000-4000-8000-00000000000a', '11000000-0000-4000-8000-000000000004', 'out_sale', 1, v_lot_y);
+  EXCEPTION WHEN raise_exception THEN
+    v_recusou := true;
+  END;
+  IF NOT v_recusou THEN
+    RAISE EXCEPTION 'FALHOU: historico com lote de outro item recusado (aceitou)';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
+-- TESTE: historico direto em item sem lote continua funcionando
+-- -------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_linhas BIGINT;
+BEGIN
+  INSERT INTO inventory_transactions (company_id, item_id, type, quantity, stock_before, stock_after)
+  VALUES ('a1000000-0000-4000-8000-00000000000a', '11000000-0000-4000-8000-000000000004', 'out_sale', 1, 3, 2);
+  GET DIAGNOSTICS v_linhas = ROW_COUNT;
+  IF v_linhas <> 1 THEN
+    RAISE EXCEPTION 'FALHOU: historico direto em item sem lote continua funcionando';
+  END IF;
+END $$;
+
+-- -------------------------------------------------------------------------
 -- TESTE: update direto bloqueado
 -- -------------------------------------------------------------------------
 DO $$

@@ -19,6 +19,10 @@
 --     direto, e ninguém liga/desliga track_lots direto. Só as funções e o
 --     trigger de sincronia, que ligam a marca app.inventory_lot_sync
 --     durante a própria transação.
+--   • Trigger de guarda do histórico: num item com lote, só a função
+--     inventory_lot_movement grava em inventory_transactions (marca
+--     app.inventory_lot_tx), sempre com um lote do próprio item. Em qualquer
+--     item, um lot_id precisa ser de um lote daquele item.
 -- =========================================================================
 
 -- -------------------------------------------------------------------------
@@ -321,6 +325,9 @@ BEGIN
     WHERE id = v_item.id;
   END IF;
 
+  -- Marca que libera a linha no histórico (ver trigger de guarda do histórico)
+  PERFORM set_config('app.inventory_lot_tx', 'on', true);
+
   INSERT INTO inventory_transactions (
     company_id, item_id, type, quantity, unit_cost, total_cost,
     stock_before, stock_after, lot_id, document_ref, notes, loss_reason,
@@ -332,9 +339,52 @@ BEGIN
   )
   RETURNING id INTO v_tx_id;
 
+  PERFORM set_config('app.inventory_lot_tx', 'off', true);
+
   RETURN v_tx_id;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION inventory_lot_movement(UUID, TEXT, NUMERIC, NUMERIC, UUID, TEXT, DATE, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION inventory_lot_movement(UUID, TEXT, NUMERIC, NUMERIC, UUID, TEXT, DATE, TEXT, TEXT, TEXT, UUID) TO authenticated;
+
+-- -------------------------------------------------------------------------
+-- 6. TRIGGER DE GUARDA DO HISTÓRICO (inventory_transactions)
+--    Num item com lote, a linha do histórico só entra pela função
+--    inventory_lot_movement, com um lote do próprio item. Assim o Kardex
+--    nunca mostra uma movimentação que não aconteceu (ex.: comanda do Salão
+--    tentando baixar um item com lote).
+--    Em qualquer item, o lot_id (se vier) precisa ser de um lote do item.
+--    SECURITY DEFINER para conferir os dados reais, sem depender do RLS.
+-- -------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION inventory_transactions_lot_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_item inventory_items%ROWTYPE;
+BEGIN
+  IF NEW.lot_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM inventory_lots WHERE id = NEW.lot_id AND item_id = NEW.item_id
+  ) THEN
+    RAISE EXCEPTION 'O lote informado não pertence a este item.';
+  END IF;
+
+  SELECT * INTO v_item FROM inventory_items WHERE id = NEW.item_id;
+
+  IF FOUND AND v_item.track_lots
+     AND (NEW.lot_id IS NULL
+          OR current_setting('app.inventory_lot_tx', true) IS DISTINCT FROM 'on') THEN
+    RAISE EXCEPTION 'O item "%" controla lote e validade: registre a movimentação pelo Estoque escolhendo o lote.', v_item.name;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_inventory_transactions_lot_guard ON inventory_transactions;
+CREATE TRIGGER trg_inventory_transactions_lot_guard
+  BEFORE INSERT ON inventory_transactions
+  FOR EACH ROW EXECUTE FUNCTION inventory_transactions_lot_guard();

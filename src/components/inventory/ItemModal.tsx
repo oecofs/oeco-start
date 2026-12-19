@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { InventoryCategory, InventoryItem, InventoryPurpose, InventoryUnit } from "@/types/inventory";
+import { useCompany } from "@/contexts/CompanyContext";
 
 interface ItemModalProps {
   isOpen: boolean;
@@ -55,6 +56,8 @@ export default function ItemModal({
   const [expirationDate, setExpirationDate] = useState("");
   const [ncm, setNcm] = useState("");
   const [trackLots, setTrackLots] = useState(false);
+  const { isModuleAccessible } = useCompany();
+  const hasBeauty = isModuleAccessible("beauty");
 
   // Saldos e Ponto de Pedido
   const [minStock, setMinStock] = useState("0");
@@ -512,6 +515,12 @@ export default function ItemModal({
                   </span>
                 </span>
               </label>
+
+              {hasBeauty && (
+                <p className="mb-3 text-[11px] leading-tight text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Atenção: itens com lote não podem ser vendidos nem usados como insumo pela comanda do Salão.
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {!alreadyTracksLots && (
