@@ -70,6 +70,7 @@ export default function MovementModal({
   const [lotId, setLotId] = useState("");
   const [lotNumber, setLotNumber] = useState("");
   const [expirationDate, setExpirationDate] = useState("");
+  const [expiryAutofilled, setExpiryAutofilled] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,10 +114,26 @@ export default function MovementModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedItemId, type, trackLots, lots, isOpen]);
 
+  // Lote e validade da entrada não passam de um item/tipo para outro,
+  // nem ficam guardados depois de fechar ou cancelar
+  useEffect(() => {
+    setLotNumber("");
+    setExpirationDate("");
+    setExpiryAutofilled(false);
+  }, [isOpen, selectedItemId, type]);
+
+  // Preenche a validade só quando o número bate com UM lote existente;
+  // se deixar de bater (ou houver várias validades), limpa o que foi preenchido
   function handleLotNumberChange(value: string) {
     setLotNumber(value);
-    const existing = itemLots.find((l) => l.lot_number === value.trim());
-    if (existing) setExpirationDate(existing.expiration_date);
+    const matches = itemLots.filter((l) => l.lot_number === value.trim());
+    if (matches.length === 1) {
+      setExpirationDate(matches[0].expiration_date);
+      setExpiryAutofilled(true);
+    } else if (expiryAutofilled) {
+      setExpirationDate("");
+      setExpiryAutofilled(false);
+    }
   }
 
   // Ao trocar de item selecionado, ajusta o custo unitário padrão
@@ -360,7 +377,10 @@ export default function MovementModal({
                     type="date"
                     required
                     value={expirationDate}
-                    onChange={(e) => setExpirationDate(e.target.value)}
+                    onChange={(e) => {
+                      setExpirationDate(e.target.value);
+                      setExpiryAutofilled(false);
+                    }}
                     className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-2xs bg-white"
                   />
                 </div>
